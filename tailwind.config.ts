@@ -87,6 +87,14 @@ const config = {
         },
         shimmer: {
           '100%': { transform: 'translateX(100%)' }
+        },
+        marquee: {
+          from: { transform: 'translateX(0)' },
+          to: { transform: 'translateX(-50%)' }
+        },
+        'marquee-reverse': {
+          from: { transform: 'translateX(-50%)' },
+          to: { transform: 'translateX(0)' }
         }
       },
       animation: {
@@ -95,7 +103,10 @@ const config = {
         'fade-up': 'fade-up 0.7s cubic-bezier(0.16, 1, 0.3, 1) both',
         float: 'float 6s ease-in-out infinite',
         aurora: 'aurora 18s ease-in-out infinite',
-        shimmer: 'shimmer 2.5s ease-in-out infinite'
+        shimmer: 'shimmer 2.5s ease-in-out infinite',
+        marquee: 'marquee var(--marquee-duration, 30s) linear infinite',
+        'marquee-reverse':
+          'marquee-reverse var(--marquee-duration, 30s) linear infinite'
       }
     }
   },
