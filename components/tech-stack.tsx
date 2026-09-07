@@ -111,7 +111,10 @@ export default function TechStack() {
 
         <h2 className='mt-5 font-serif text-3xl font-bold leading-tight sm:text-4xl'>
           Expertise across{' '}
-          <span className='text-emerald-500'>modern technologies</span> &amp;
+          <span className='text-emerald-700 dark:text-emerald-400'>
+            modern technologies
+          </span>{' '}
+          &amp;
           frameworks
         </h2>
 
