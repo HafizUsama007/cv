@@ -60,12 +60,6 @@ export default function PrivacyPage() {
             . I don&apos;t have access to those logs.
           </p>
 
-          <h3>Newsletter</h3>
-          <p>
-            Newsletter sign-up is switched off at the moment, so the form under
-            each post does not collect anything.
-          </p>
-
           <h2>Cookies and local storage</h2>
           <p>
             This site does not currently set analytics or advertising cookies.
