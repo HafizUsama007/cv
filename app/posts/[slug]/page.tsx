@@ -29,7 +29,8 @@ export async function generateMetadata({
     return {}
   }
 
-  const { title, summary, image, author, publishedAt, tags } = post.metadata
+  const { title, summary, image, author, publishedAt, updatedAt, tags } =
+    post.metadata
   const url = absoluteUrl(`/posts/${params.slug}`)
   // Use the post's own image, else fall back to the branded OG card.
   const ogImage = image ?? siteConfig.ogImage
@@ -45,6 +46,7 @@ export async function generateMetadata({
       description: summary,
       url,
       publishedTime: publishedAt,
+      modifiedTime: updatedAt ?? publishedAt,
       authors: author ? [author] : undefined,
       tags,
       images: [{ url: ogImage, alt: title ?? '' }]
@@ -67,7 +69,8 @@ export default async function Post({ params }: { params: { slug: string } }) {
   }
 
   const { metadata, content } = post
-  const { title, summary, image, author, publishedAt, tags, faq } = metadata
+  const { title, summary, image, author, publishedAt, updatedAt, tags, faq } =
+    metadata
   const url = absoluteUrl(`/posts/${slug}`)
 
   return (
@@ -82,7 +85,7 @@ export default async function Post({ params }: { params: { slug: string } }) {
             image: image ? absoluteUrl(image.replace(siteConfig.basePath, '')) : undefined,
             keywords: tags?.join(', '),
             datePublished: publishedAt,
-            dateModified: publishedAt,
+            dateModified: updatedAt ?? publishedAt,
             author: { '@type': 'Person', name: author ?? siteConfig.fullName },
             url,
             mainEntityOfPage: { '@type': 'WebPage', '@id': url }
@@ -135,6 +138,7 @@ export default async function Post({ params }: { params: { slug: string } }) {
           <h1 className='title'>{title}</h1>
           <p className='mt-3 text-xs text-muted-foreground'>
             {author} / {formatDate(publishedAt ?? '')}
+            {updatedAt && ` / Updated ${formatDate(updatedAt)}`}
           </p>
         </header>
 

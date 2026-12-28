@@ -1,4 +1,11 @@
+import Link from 'next/link'
 import { JSX, SVGProps } from 'react'
+
+const pages = [
+  { name: 'About', href: '/about' },
+  { name: 'Contact', href: '/contact' },
+  { name: 'Privacy Policy', href: '/privacy' }
+]
 
 const navigation = [
   {
@@ -119,6 +126,18 @@ export default function Footer() {
             ))}
           </div>
           <div className='mt-8 md:order-1 md:mt-0'>
+            <ul className='mb-3 flex justify-center gap-5 text-sm text-muted-foreground md:justify-start'>
+              {pages.map(page => (
+                <li key={page.href}>
+                  <Link
+                    href={page.href}
+                    className='transition-colors hover:text-foreground'
+                  >
+                    {page.name}
+                  </Link>
+                </li>
+              ))}
+            </ul>
             <p className='text-center text-xs leading-5 text-muted-foreground'>
               &copy; {new Date().getFullYear()} usamadevio. All rights reserved.
             </p>
