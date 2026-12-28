@@ -1,0 +1,265 @@
+---
+title: 'Lovable App Production Checklist: 10 Checks Before Launch'
+summary:
+  Launching a Lovable app soon? Use this production checklist to test security,
+  sign-up, payments and backups, with a pass or fail result for each.
+author: 'Hafiz Syed Usama Bin Qamar'
+publishedAt: '2026-12-28'
+tags:
+  - Lovable
+  - Supabase
+  - Stripe
+  - Launch Checklist
+  - Security
+faq:
+  - question: "Is a Lovable app production ready?"
+    answer: "It can be, but publishing doesn't make it so. You are still responsible for data rules, live payments, email delivery and backups, and you should test each one on the published app."
+  - question: "Does Lovable check security for me?"
+    answer: "Partly. Automatic checks run before you publish, and you can start the advanced checks yourself. Lovable says they can't guarantee your app is secure or replace a full security review."
+  - question: "Do I need my own Supabase project to launch?"
+    answer: "No. You can launch on Lovable's built-in backend. Your own Supabase project gives you more direct control, but you also set up email, sign-in addresses and backups yourself."
+  - question: "Can I test everything in the Lovable preview?"
+    answer: "No. Use the preview while building, then repeat sign-up, payment and password reset on the published app and your real domain."
+---
+
+A Lovable app is ready to launch when strangers can sign up, pay and use it
+without seeing each other's data, and when you can recover if something breaks.
+This Lovable app production checklist covers that in 10 checks. Checks 1 to 6
+should block your launch if they fail.
+
+You don't need to read code for most of it. You need two test accounts, a
+private browser window and your published app, not the preview.
+
+## What should a Lovable app production checklist cover?
+
+| #   | Check                             | It passes when                                          |
+| --- | --------------------------------- | ------------------------------------------------------- |
+| 1   | Security checks                   | No critical findings are open                           |
+| 2   | Data access                       | Account B cannot see or change account A's data         |
+| 3   | Paid features                     | Users cannot edit their own plan or credits             |
+| 4   | Secret keys                       | No secret key appears in browser code                   |
+| 5   | Sign-up and password reset emails | A stranger's inbox gets them, and the links work        |
+| 6   | Payments                          | A real purchase unlocks the right account               |
+| 7   | Domain                            | Sign-in works on your real address                      |
+| 8   | Backups                           | You know what is saved and how to restore it            |
+| 9   | Live version                      | The published app matches what you tested               |
+| 10  | Errors                            | You know where to look, and someone is looking          |
+
+First, find out which backend you have, because some steps differ. Lovable apps
+use either Lovable's built-in backend or your own Supabase project. If you are
+not sure, read
+[Lovable Cloud vs Supabase](/cv/posts/lovable-cloud-vs-supabase/).
+
+## Is your Lovable app's data private?
+
+Your Lovable app's data is private only if the database itself refuses requests
+from the wrong user. Hiding a button or a page is not enough. Four checks cover
+this: security findings, data access, paid features and secret keys.
+
+### 1. Run both sets of security checks
+
+Lovable runs automatic checks when you open the publish window. The deeper
+[advanced checks](https://docs.lovable.dev/features/security) read all of your
+app's code, and by default you have to start them yourself. Open the Security
+view, click **Run checks**, and fix everything marked **Critical**.
+
+Findings
+[don't block publishing by default](https://docs.lovable.dev/features/publish),
+so a live app is not proof of a safe one. Lovable also says its checks can't
+guarantee your app is secure.
+
+### 2. Try to see someone else's data
+
+Create two accounts. As account A, add a record and copy its page address. Then
+sign in as account B in a private window and open that address. You should see
+nothing.
+
+Next, check the rules in the database. Row Level Security (RLS) decides which
+rows each user can read or change. Run this in the SQL editor:
+
+```sql
+select
+  c.relname as table_name,
+  c.relrowsecurity as rls_on,
+  count(p.policyname) as rules,
+  count(p.policyname) filter (where p.cmd <> 'SELECT') as write_rules
+from pg_class c
+join pg_namespace n on n.oid = c.relnamespace
+left join pg_policies p
+  on p.schemaname = n.nspname and p.tablename = c.relname
+where n.nspname = 'public' and c.relkind in ('r', 'p')
+group by c.relname, c.relrowsecurity
+order by c.relrowsecurity, c.relname;
+```
+
+- **`rls_on` is false:** treat it as a launch blocker. Anyone who can reach the
+  table through your app's public key may be able to read it.
+- **`rls_on` is true with 0 rules:** the table is locked, so app users get
+  nothing back.
+- **`write_rules` above 0:** check who is allowed to write, and to what.
+
+### 3. Try to give yourself the paid plan
+
+A rule such as "users can update their own row" sounds safe. It isn't when that
+row also stores the plan, credits or admin role.
+
+I found this in a real Lovable app I worked on. The security fix let users update
+their own subscription row, which included the paid flag. When I rebuilt that
+rule in a test database, a free user could mark themselves as paid.
+
+Plan, credit and role fields should be changed only by your server. Look closely
+at any table holding them that has `write_rules` above 0.
+
+### 4. Look for secret keys in the browser
+
+Some keys are meant to be public, such as Supabase's publishable key and Stripe's
+`pk_` key. These must never reach the browser:
+
+- Stripe keys starting with `sk_` or `rk_`
+- Supabase keys starting with `sb_secret_`, or the older `service_role` key
+
+A Supabase secret key
+[bypasses every RLS rule you have](https://supabase.com/docs/guides/api/api-keys).
+Ask Lovable: "List every secret this project uses and confirm none are in
+frontend code." If one was exposed, replace it. Deleting it from the code is not
+enough.
+
+## Can new users sign up and reset their password?
+
+Test this with an email address outside your team. Sign-up often works for the
+founder and fails for customers, because default email services are limited and
+sign-in links depend on your settings.
+
+### 5. Test sign-up and password reset with an outside email
+
+Use an address that has never touched your project. Sign up, confirm, sign out,
+then reset the password. Open every link.
+
+If you use your own Supabase project, this is an easy one to miss. The default
+email service
+[only delivers to members of your project's team](https://supabase.com/docs/guides/auth/auth-smtp),
+and is currently limited to 2 messages an hour. So it works for you and fails for
+customers. Connect your own email provider before launch, then check the hourly
+limit, which starts at 30.
+
+On the built-in backend, you can send from your own domain on a paid plan.
+Lovable [limits emails per hour](https://docs.lovable.dev/features/custom-emails)
+by plan, so check yours before a big announcement.
+
+## Do Stripe payments unlock the right account?
+
+The only reliable test is one real purchase on the published app. A successful
+payment in Stripe does not prove that your app upgraded the customer.
+
+### 6. Make one real purchase
+
+Test mode proves less than it seems to. With your own Stripe account, Lovable's
+docs say
+[price IDs differ between test and live mode](https://docs.lovable.dev/integrations/stripe),
+and they recommend a real purchase on the published app.
+
+1. Buy your cheapest plan with a real card.
+2. Check that the right account is upgraded.
+3. Cancel, and check that access ends when it should.
+4. Refund yourself in Stripe.
+
+If the payment succeeds but the plan doesn't change, work through
+[why a Stripe webhook doesn't update Supabase](/cv/posts/stripe-webhook-not-updating-supabase/).
+
+## Is your published Lovable app the version you tested?
+
+Not automatically. Your live pages change only when you publish, while database
+edits can affect real users straight away. Check your domain, backups and
+published version together.
+
+### 7. Sign in on your real domain
+
+Connect your domain before launch day, then repeat sign-in, password reset and
+any Google login on it. Your sign-in settings must list the new address. Lovable
+[adds it for you](https://docs.lovable.dev/features/custom-domain) on the
+built-in backend. On your own Supabase project, you add it yourself.
+
+I hit this on a Supabase app I built. The sign-in address wasn't on the allowed
+list, so email links in production dropped people on the home page without signing
+them in.
+
+### 8. Know what your backups leave out
+
+| Backend                     | Daily backups                                                                                  |
+| --------------------------- | ---------------------------------------------------------------------------------------------- |
+| Lovable built-in            | [Yes, kept for roughly 14 days](https://docs.lovable.dev/features/database-backups)          |
+| Your own Supabase, Pro plan | [Yes, the last 7 days](https://supabase.com/docs/guides/platform/backups)                       |
+| Your own Supabase, Free     | [Not available to download](https://supabase.com/docs/guides/deployment/going-into-prod)        |
+
+Neither includes uploaded files, so save those separately. On the built-in
+backend, restoring also removes everything added since that backup. Export the
+current database first.
+
+Supabase may also pause Free plan projects that have low activity over 7 days.
+That alone is a good reason to upgrade before launch.
+
+### 9. Publish, then clear out test data
+
+Your live site [stays on the last version you published](https://docs.lovable.dev/features/publish).
+A fix you made this morning is not live until you click **Publish changes**.
+
+The database works differently. Edits in Lovable's Database view apply to
+[the same database your published app uses](https://docs.lovable.dev/features/database).
+Delete fake users and orders carefully, and export a copy first.
+
+## How do you monitor a Lovable app after launch?
+
+Use your backend's logs for app errors and Stripe for failed payment events, and
+name one person who checks both every day in the first week.
+
+### 10. Decide who is watching
+
+On the built-in backend, open **More → Developer → Logs**. On your own Supabase
+project, use the logs in its dashboard. For payments, check failed events in
+Stripe.
+
+Then decide three things before launch day:
+
+- Who checks the logs, and when
+- Where customers report a problem
+- What you will switch off first if something goes wrong, such as new sign-ups
+
+## What can wait until after you launch?
+
+Perfect code, a full redesign and support for thousands of users can usually
+wait. If you expect a small first group, fix what affects trust first: privacy,
+sign-in, payments and recovery.
+
+Don't wait if your app handles health, financial or children's data. Get a
+professional security review before any real user signs up.
+
+## FAQ
+
+### Is a Lovable app production ready?
+
+It can be, but publishing doesn't make it so. You are still responsible for data
+rules, live payments, email delivery and backups, and you should test each one on
+the published app.
+
+### Does Lovable check security for me?
+
+Partly. Automatic checks run before you publish, and you can start the advanced
+checks yourself. Lovable says they can't guarantee your app is secure or replace
+a full security review.
+
+### Do I need my own Supabase project to launch?
+
+No. You can launch on Lovable's built-in backend. Your own Supabase project gives
+you more direct control, but you also set up email, sign-in addresses and backups
+yourself.
+
+### Can I test everything in the Lovable preview?
+
+No. Use the preview while building, then repeat sign-up, payment and password
+reset on the published app and your real domain.
+
+## Not sure about one of your results?
+
+Run the 10 checks and write down what failed. If you would like help with what is
+left, [send me the list](/cv/contact/) and I'll tell you which items I would fix
+before launch.

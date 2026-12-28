@@ -85,9 +85,9 @@ differently:
 
 - **Built-in payments.** Lovable registers the webhook endpoints for you. Its
   docs warn that if you delete your app's endpoint,
-  [purchases still succeed but subscriptions never activate](https://docs.lovable.dev/features/payments.md).
+  [purchases still succeed but subscriptions never activate](https://docs.lovable.dev/features/payments).
 - **Your own Stripe account.** By default there is
-  [no webhook](https://docs.lovable.dev/integrations/stripe.md). Your app asks
+  [no webhook](https://docs.lovable.dev/integrations/stripe). Your app asks
   Stripe directly whether the user has a subscription, and matches them by email
   address.
 
@@ -307,6 +307,9 @@ delivery adds nothing.
 Stripe before you switch, or their events will fail with a 500.
 
 ## What should I check before launch?
+
+These are the payment checks. For security, email, domain and backups, use the
+full [Lovable app production checklist](/cv/posts/lovable-app-production-checklist/).
 
 - A live webhook endpoint exists, with its own signing secret
 - One real purchase upgrades the account
