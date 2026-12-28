@@ -1,82 +1,166 @@
 ---
-title: Using Preview URLs in Multi-Tenant Next.js Applications
+title: 'How to Test Every Tenant on a Vercel Preview Deployment'
 summary:
-  Learn how to leverage Vercel's preview deployments for testing tenant-specific
-  changes before they go live, creating a smooth development workflow.
+  Vercel's per-tenant preview URLs need an Enterprise plan. Here is a tested way
+  to switch tenants on any preview deployment, on Hobby and Pro too.
 image: /cv/images/posts/preview-urls-multi-tenant.jpg
 author: 'Hafiz Syed Usama Bin Qamar'
 publishedAt: '2025-05-02'
+updatedAt: '2026-12-28'
+tags:
+  - Multi-Tenant
+  - Vercel
+  - Next.js
+  - Preview Deployments
 ---
 
-Preview URLs are a powerful feature for multi-tenant apps, allowing you to test
-changes for each tenant before they go live. With Vercel's Next.js support, you
-can create dynamic preview URLs for tenants (e.g.,
-tenant1---project-git-branch.yourdomain.dev) to ensure a smooth development
-workflow. In this post, we'll dive into setting up and troubleshooting
-multi-tenant preview URLs.
+In a multi-tenant app, the web address decides which customer's site you see. A
+Vercel preview deployment has only one address, so it cannot tell your app which
+tenant to show. You open the preview and get your marketing page, or a 404.
 
-## Why Use Preview URLs?
+Vercel has a feature for this, but
+[multi-tenant preview URLs are Enterprise only](https://vercel.com/docs/multi-tenant/limits).
+On Hobby and Pro, you can add a tenant switch that works only on previews. It
+takes about 20 lines.
 
-Preview URLs let you:
+> **Correction, December 2026:** an earlier version of this post described
+> per-tenant preview URLs without saying that they need an Enterprise plan. This
+> version fixes that and adds an option for the other plans.
 
-- Test tenant-specific changes without affecting the live site.
-- Share previews with clients for feedback before deployment.
-- Maintain a consistent development process across multiple tenants.
+## What are your options?
 
-For example, a content platform like Hashnode or a SaaS tool like Instatus can
-use preview URLs to show tenants how their site will look with new features.
+| Option                                      | Plan               | What reviewers open                              |
+| ------------------------------------------- | ------------------ | ------------------------------------------------ |
+| Per-tenant preview URLs                     | Enterprise         | `tenant1---project-git-branch.yourdomain.dev`    |
+| A tenant switch in your app                 | Any                | `your-preview.vercel.app/?tenant=acme`           |
+| A fixed staging domain with a wildcard      | Any                | `acme.staging.yourapp.com`                       |
 
-## Setting Up Multi-Tenant Preview URLs
+The switch is the quickest to set up, and it works for every branch. A staging
+domain is closer to production, because the real host name is used, but only one
+branch can be on it at a time.
 
-Vercel's Preview Deployment Suffixes make it easy to generate tenant-specific
-preview URLs. Here's how:
+## How do you add a tenant switch?
 
-### 1. Enable Preview Deployments:
+The idea: `?tenant=acme` saves the choice in a cookie, and later requests use that
+cookie in place of the host name. This builds on the routing in
+[the multi-tenant guide](/cv/posts/multi-tenant-apps/), where tenant pages live
+in `app/s/[tenant]`.
 
-In your Vercel project settings, ensure preview deployments are enabled for your
-Git branches.
+```ts
+// proxy.ts (middleware.ts before Next.js 16)
+import { NextResponse, type NextRequest } from 'next/server'
+import { matchHost } from '@/lib/tenant-host'
 
-### 2. Configure Preview Suffixes:
+const ROOT_DOMAIN = process.env.ROOT_DOMAIN ?? 'localhost'
+const COOKIE = 'preview-tenant'
 
-Vercel supports dynamic subdomains like
-`tenant1---<project-name>-git-<branch-name>.yourdomain.dev`. To set this up:
+export function proxy(request: NextRequest) {
+  const url = request.nextUrl.clone()
 
-- Add a wildcard domain (e.g., `*.yourdomain.dev`) to your Vercel project.
-- Point your domain to Vercel's nameservers (`ns1.vercel-dns.com`,
-  `ns2.vercel-dns.com`) for SSL support.
+  if (process.env.VERCEL_ENV === 'preview') {
+    const picked = url.searchParams.get('tenant')
 
-### 3. Test Tenant Previews:
+    if (picked !== null) {
+      url.searchParams.delete('tenant')
+      const response = NextResponse.redirect(url)
+      if (picked) {
+        response.cookies.set(COOKIE, picked, { httpOnly: true, sameSite: 'lax' })
+      } else {
+        response.cookies.delete(COOKIE)
+      }
+      return response
+    }
 
-When you push changes to a branch, Vercel generates a preview URL for each
-tenant. For example:
+    const saved = request.cookies.get(COOKIE)?.value
+    if (!saved) return NextResponse.next()
 
-- `tenant1---my-multi-tenant-app-git-feature.yourdomain.dev`
-- `tenant2---my-multi-tenant-app-git-feature.yourdomain.dev`
+    url.pathname = `/s/${encodeURIComponent(saved)}${url.pathname}`
+    return NextResponse.rewrite(url)
+  }
 
-These URLs let you test the feature branch for each tenant independently.
+  const match = matchHost(request.headers.get('host') ?? '', ROOT_DOMAIN)
 
-## Troubleshooting Common Issues
+  if (match.kind === 'root') {
+    if (url.pathname === '/s' || url.pathname.startsWith('/s/')) {
+      return new NextResponse('Not found', { status: 404 })
+    }
+    return NextResponse.next()
+  }
 
-- **Subdomain Length Limits**: DNS labels have a 63-character limit. Long branch
-  names combined with tenant subdomains can cause resolution failures. Keep
-  branch names short (e.g., `feat` instead of `feature-add-new-auth-system`).
-- **Wildcard SSL Issues**: If preview URLs don't resolve, ensure your wildcard
-  domain uses Vercel's nameservers. Without them, SSL certificates won't be
-  issued.
-- **DNS Propagation**: Preview URLs rely on DNS updates, which can take 24–48
-  hours. Use WhatsMyDNS to verify propagation.
-- **Misspelled Domains**: Double-check domain names in your Vercel settings to
-  avoid routing errors.
+  url.pathname = `/s/${encodeURIComponent(match.key)}${url.pathname}`
+  return NextResponse.rewrite(url)
+}
 
-## Best Practices
+export const config = {
+  matcher: ['/((?!api|_next/static|_next/image|favicon.ico).*)']
+}
+```
 
-- **Automate Testing**: Use CI/CD pipelines to trigger preview deployments and
-  validate tenant-specific changes.
-- **Secure Previews**: Restrict access to preview URLs using Vercel's
-  authentication features to protect sensitive tenant data.
-- **Clean Up**: Remove unused preview URLs to avoid clutter and potential DNS
-  issues.
+Vercel sets `VERCEL_ENV` for you: `production`, `preview` or `development`. Tested
+on Next.js 16.5 with the variable set by hand:
 
-With Vercel's preview URLs, you can deliver a robust development experience for
-your multi-tenant app, ensuring each tenant's site is perfect before going live.
-Try it out with your Next.js project today!
+| Request                                     | Result                                      |
+| ------------------------------------------- | ------------------------------------------- |
+| Preview, no choice yet                      | The main site                               |
+| Preview, `/pricing?tenant=acme`             | Saves the cookie, redirects to `/pricing`   |
+| Preview, `/pricing` with the cookie         | Acme's pricing page                         |
+| Production, `/notes?tenant=acme`            | The parameter is ignored                    |
+
+The last row is the one to protect. If the switch worked in production, a link
+could make one customer's address show another customer's site.
+
+To go back to the main site, open `/?tenant=` with nothing after the equals sign.
+
+## How do you share it with a client?
+
+Send the full link, such as `https://your-preview.vercel.app/?tenant=acme`. They
+don't need to know about cookies.
+
+If a client gets a Vercel login page instead, that is
+[Deployment Protection](https://vercel.com/docs/deployment-protection). It is
+worth keeping on, because a preview may contain unfinished work. Share access from
+Vercel rather than switching it off for the whole project.
+
+## Which database should a preview use?
+
+Not production. A preview runs unreviewed code, and with a tenant switch, anyone
+who can open it can look at any tenant.
+
+1. Create a separate database for previews.
+2. Set its address in Vercel's environment variables, for **Preview** only.
+3. Fill it with a few made-up tenants: one with no data, one with a lot, and one
+   with a very long name.
+
+Those three find more layout problems than a copy of real data, and nobody's
+information is at risk.
+
+## What does this not test?
+
+The switch skips the host name, so these still need a check on a real domain:
+
+- **Custom domains and certificates**, including
+  [domain verification](/cv/posts/custom-domains-multi-tenant/)
+- **Sign-in redirects**, which depend on the exact address. On Supabase, preview
+  addresses must be
+  [on the redirect list](/cv/posts/supabase-auth-redirects-to-localhost/)
+- **Canonical tags and sitemaps**, which should use the customer's real domain
+- **Cookies shared between subdomains**
+
+For these, keep one staging project with a wildcard domain and test there before a
+release.
+
+## What if you are on Enterprise?
+
+Ask your Vercel account contact to switch the feature on. Then watch the length of
+your branch names. Each part of a web address can have at most
+[63 characters](https://vercel.com/docs/deployments/generated-urls#truncation),
+and the tenant, project and branch names all share it. `feat-billing` is safer
+than `feature-add-new-billing-settings-page`.
+
+## Quick checklist
+
+- The switch runs only when `VERCEL_ENV` is `preview`
+- `?tenant=` does nothing in production, and you have tested that
+- Previews use their own database, with made-up tenants
+- Deployment Protection is on
+- Domains and sign-in are tested on staging before release

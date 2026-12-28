@@ -1,64 +1,234 @@
 ---
-  title: Introduction to NextJs
-  summary: NextJs is a powerful React framework that makes it easy to build server-rendered React applications. This post will introduce you to the basics of NextJs.
-  image: /cv/images/posts/introduction-to-nextjs.webp
-  author: 'Hafiz Syed Usama Bin Qamar'
-  publishedAt: '2024-4-10'
+title: 'Introduction to Next.js for React Developers'
+summary:
+  Learn Next.js by building one small page. Covers server and client components,
+  forms, environment variables and the build error new projects hit first.
+image: /cv/images/posts/introduction-to-nextjs.webp
+author: 'Hafiz Syed Usama Bin Qamar'
+publishedAt: '2024-04-10'
+updatedAt: '2026-12-28'
+tags:
+  - Next.js
+  - React
+  - Server Components
+  - Beginners
 ---
 
-NextJs is a powerful React framework that makes it easy to build server-rendered
-React applications. This post will introduce you to the basics of NextJs.
+Next.js is a framework built on React. React draws the interface. Next.js adds
+what a full website also needs: pages and URLs, code that runs on a server, and a
+production build.
 
-## What is NextJs?
+If you already know React, one idea is new: **some of your components never run
+in the browser.** Once that makes sense, most of Next.js follows. This guide
+builds one small notes page to show it. The code was built and run on Next.js
+16.5.
 
-NextJs is a React framework that allows you to build server-rendered React
-applications with ease. It provides a number of features out of the box, such as
-server-side rendering, static site generation, and API routes, that make it easy
-to build fast and scalable React applications.
+## How do you create a Next.js app?
 
-```jsx
-export default function Home() {
-  return <h1>Hello, NextJs!</h1>
-}
-```
-
-## Why use NextJs?
-
-NextJs is a great choice for building server-rendered React applications because
-it provides a number of features that make it easy to build fast and scalable
-applications. Some of the key features of NextJs include:
-
-- Server-side rendering: NextJs allows you to render your React components on
-  the server, which can improve performance and SEO.
-- Static site generation: NextJs can generate static HTML files for your pages
-  at build time, which can improve performance and reduce hosting costs.
-- API routes: NextJs allows you to create API routes that can be used to fetch
-  data from external APIs or perform server-side logic.
-
-## How to use NextJs
-
-To use NextJs, you need to create a new NextJs project by running the following
-command:
+You need [Node.js 20.9 or newer](https://nextjs.org/docs/app/getting-started/installation).
 
 ```bash
-npx create-next-app my-app
-```
-
-This will create a new NextJs project in a directory called `my-app`. You can
-then navigate to the project directory and start the development server by
-running the following command:
-
-```bash
+npx create-next-app@latest my-app
 cd my-app
 npm run dev
 ```
 
-This will start the development server and open your NextJs application in your
-browser. You can then start building your application by creating new pages,
-components, and API routes.
+Accept the recommended defaults and open `http://localhost:3000`. Folders inside
+`app` become URLs:
 
-## Conclusion
+| File                      | URL            |
+| ------------------------- | -------------- |
+| `app/page.tsx`            | `/`            |
+| `app/notes/page.tsx`      | `/notes`       |
+| `app/blog/[slug]/page.tsx`| `/blog/hello`  |
+| `app/layout.tsx`          | Wraps them all |
 
-NextJs is a powerful React framework that makes it easy to build server-rendered
-React applications. This post has introduced you to the basics of NextJs and
-explained why you might want to use it in your projects.
+## What is the difference between server and client components?
+
+Components in `app` are **Server Components** by default. They run on the server
+and send HTML. They can read a database directly, but they cannot use `useState`
+or `onClick`.
+
+Adding `'use client'` at the top of a file makes it a **Client Component**. It
+also runs in the browser, so it can respond to clicks.
+
+| The component needs to          | Use    |
+| ------------------------------- | ------ |
+| Read data, or use a secret key  | Server |
+| Show text and images            | Server |
+| Respond to clicks or typing     | Client |
+| Use `localStorage` or `window`  | Client |
+
+Keep Client Components small. Everything a `'use client'` file imports is sent to
+the browser too.
+
+## Step 1: Where does the data come from?
+
+This file stands in for a database. The `server-only` package (`npm install
+server-only`) makes the build fail if browser code ever imports it.
+
+```ts
+// lib/notes.ts
+import 'server-only'
+
+export type Note = { id: number; text: string }
+
+// Stand-in for a database. It resets when the server restarts.
+const notes: Note[] = [{ id: 1, text: 'Read about Server Components' }]
+
+export async function getNotes(): Promise<Note[]> {
+  return [...notes]
+}
+
+export async function addNote(text: string) {
+  notes.push({ id: notes.length + 1, text })
+}
+```
+
+## Step 2: How does the page read it?
+
+The component is `async`, and it simply waits for the data. There is no
+`useEffect`, no loading state to manage and no API route to write.
+
+```tsx
+// app/notes/page.tsx
+import { Suspense } from 'react'
+import { connection } from 'next/server'
+import { getNotes } from '@/lib/notes'
+import { createNote } from './actions'
+import CopyButton from './copy-button'
+
+async function NoteList() {
+  await connection() // read fresh data on every request
+  const notes = await getNotes()
+
+  return (
+    <ul>
+      {notes.map(note => (
+        <li key={note.id}>
+          {note.text} <CopyButton text={note.text} />
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+export default function NotesPage() {
+  return (
+    <main>
+      <h1>Notes</h1>
+      <form action={createNote}>
+        <input name='text' required maxLength={200} aria-label='New note' />
+        <button type='submit'>Add</button>
+      </form>
+      <Suspense fallback={<p>Loading notes…</p>}>
+        <NoteList />
+      </Suspense>
+    </main>
+  )
+}
+```
+
+### Why is there a Suspense boundary?
+
+Because the build fails without it. New projects have a setting called Cache
+Components switched on. Next.js prepares each page in advance, and it stops when
+it meets data that can only be known later. Without `Suspense`, `next build` ends
+with:
+
+```txt
+Error: Route "/notes": Next.js encountered uncached or runtime data
+during prerendering.
+```
+
+`Suspense` tells Next.js what to show first. The heading and form are sent at
+once, and the list follows. Many older tutorials leave this out, so expect this
+error when you copy from them.
+
+## Step 3: How do you save a form?
+
+With a Server Action: a function that runs on the server and that a form can call
+directly.
+
+```ts
+// app/notes/actions.ts
+'use server'
+
+import { revalidatePath } from 'next/cache'
+import { addNote } from '@/lib/notes'
+
+export async function createNote(formData: FormData) {
+  const text = String(formData.get('text') ?? '').trim()
+  if (!text || text.length > 200) return
+
+  await addNote(text)
+  revalidatePath('/notes')
+}
+```
+
+It looks like a private function, but it isn't.
+[Anyone can send a request to it](https://nextjs.org/docs/app/getting-started/mutating-data),
+not only your form. That is why the length is checked again here. In a real app,
+check who the user is inside every action as well.
+
+## Step 4: Where does the interactive part go?
+
+In its own small file:
+
+```tsx
+// app/notes/copy-button.tsx
+'use client'
+
+import { useState } from 'react'
+
+export default function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false)
+
+  async function copy() {
+    await navigator.clipboard.writeText(text)
+    setCopied(true)
+  }
+
+  return <button onClick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+}
+```
+
+Only this button's code is added for the browser. The page and the list stay on
+the server.
+
+## How do environment variables stay secret?
+
+By their name. A variable that starts with `NEXT_PUBLIC_` is
+[copied into the JavaScript sent to every visitor](https://nextjs.org/docs/app/guides/environment-variables).
+Any other variable stays on the server.
+
+```bash
+# .env.local
+DATABASE_URL=postgres://...            # server only
+NEXT_PUBLIC_SITE_URL=https://example.com # visible to everyone
+```
+
+You can check this yourself: use both kinds in one Client Component, build, and
+search `.next/static`. The public value is there in plain text. The other is not,
+and reading it in the browser gives `undefined`.
+
+So if a secret key "doesn't work" in a component, don't add `NEXT_PUBLIC_` to fix
+it. Move the code that needs the key to the server. Public values are also fixed
+at build time, so rebuild after you change one.
+
+## When is Next.js the wrong choice?
+
+- **An internal tool behind a login**, with no need for search traffic: plain
+  React with Vite has fewer concepts to learn.
+- **An existing backend in another language** that already serves your pages:
+  adding a second server may not be worth it.
+- **A mostly static site** is fine on Next.js, and you can
+  [host it free on GitHub Pages](/cv/posts/deploy-nextjs-to-github-pages/), but
+  you give up Server Actions there.
+
+## What should you learn next?
+
+Replace `lib/notes.ts` with a real database, then add sign-in. When the app feels
+slow, read the
+[App Router performance guide](/cv/posts/nextjs-app-router-performance/). Learn
+caching last: it is easier to understand once you have a page that needs it.

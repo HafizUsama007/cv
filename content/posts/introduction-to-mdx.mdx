@@ -1,48 +1,150 @@
 ---
-  title: Introduction to MDX
-  summary: MDX is a powerful tool that allows you to write JSX in your Markdown files. This post will introduce you to the basics of MDX.
-  image: /cv/images/posts/introduction-to-mdx.webp
-  author: 'Hafiz Syed Usama Bin Qamar'
-  publishedAt: '2024-12-08'
+title: 'MDX in Next.js: How This Blog Renders Its Posts'
+summary:
+  A working MDX setup for the Next.js App Router, taken from this site, with the
+  five mistakes that break posts and a note on which library to pick today.
+image: /cv/images/posts/introduction-to-mdx.webp
+author: 'Hafiz Syed Usama Bin Qamar'
+publishedAt: '2024-12-08'
+updatedAt: '2026-12-28'
+tags:
+  - MDX
+  - Next.js
+  - Markdown
 ---
 
-MDX is a powerful tool that allows you to write JSX in your Markdown files. This
-post will introduce you to the basics of MDX.
-
-## What is MDX?
-
-MDX is a file format that allows you to write JSX in your Markdown files. This
-means that you can use React components, import other components, and even write
-inline JSX in your Markdown files.
-
-```
-export async function getSource() {
-  const response = await fetch('https://api.example.com/data');
-  const data = await response.json();
-  return data;
-}
-```
-
-## Why use MDX?
-
-MDX is a great way to write interactive documentation, blog posts, and other
-content that requires more than just plain text. By using MDX, you can easily
-embed interactive components, code snippets, and other dynamic content in your
-Markdown files.
+MDX is Markdown that can also contain React components. You write a post as
+plain text, and where text is not enough you drop in a component. The button
+below is a real React component sitting inside this post:
 
 <Counter />
 
-## How to use MDX
+This page explains how that works on this site: where the files live, how they
+become pages, and what tends to break.
 
-To use MDX, you need to install a plugin for your static site generator or build
-tool. For example, if you're using Gatsby, you can use the `gatsby-plugin-mdx`
-plugin to enable MDX support in your project.
+## When is MDX worth using?
 
-Once you have the plugin installed, you can start writing MDX files by creating
-files with the `.mdx` extension and writing JSX inside them.
+| You need                                         | Use           |
+| ------------------------------------------------ | ------------- |
+| Text, images, links and code                     | Markdown      |
+| The above, plus a few interactive parts          | MDX           |
+| Non-developers editing content in a browser      | A CMS         |
+| Content written by people you don't fully trust  | Markdown only |
 
-## Conclusion
+The last row matters. MDX is code: it compiles to JavaScript and runs. Never
+compile MDX that a stranger can submit through a form.
 
-MDX is a powerful tool that allows you to write JSX in your Markdown files. This
-post has introduced you to the basics of MDX and explained why you might want to
-use it in your projects.
+## How does a file become a page?
+
+Every post here is one `.mdx` file in `content/posts`. The top of the file,
+between the `---` lines, is called frontmatter. It holds the details about the
+post, and everything below it is the post itself.
+
+```md
+---
+title: 'My first post'
+summary: 'One sentence for search results.'
+publishedAt: '2026-12-28'
+---
+
+Hello from **MDX**.
+```
+
+A small function reads the file and separates the two parts with the
+`gray-matter` package:
+
+```ts
+import fs from 'fs'
+import path from 'path'
+import matter from 'gray-matter'
+
+const root = path.join(process.cwd(), 'content', 'posts')
+
+export function getPostBySlug(slug: string) {
+  const file = fs.readFileSync(path.join(root, `${slug}.mdx`), 'utf8')
+  const { data, content } = matter(file)
+  return { metadata: { ...data, slug }, content }
+}
+
+export function getSlugs() {
+  return fs.readdirSync(root).map(name => name.replace(/\.mdx$/, ''))
+}
+```
+
+`getSlugs` feeds `generateStaticParams`, so Next.js builds one HTML page per
+file. There is no database, and publishing a post is a Git commit.
+
+## How do components get into the post?
+
+You pass a map from names to components. This is a trimmed version of the
+renderer on this site:
+
+```tsx
+import { MDXRemote } from 'next-mdx-remote/rsc'
+import remarkGfm from 'remark-gfm'
+import Counter from '@/components/counter'
+
+const components = { Counter }
+
+export default function MDXContent({ source }: { source: string }) {
+  return (
+    <MDXRemote
+      source={source}
+      components={components}
+      options={{ mdxOptions: { remarkPlugins: [remarkGfm] } }}
+    />
+  )
+}
+```
+
+A post can now use `<Counter />` without importing anything. The map also works
+for ordinary Markdown. Add a `code` key and every code block goes through your
+component, which is how the syntax colours on this page are applied.
+
+`Counter` needs a click handler, so its own file starts with `'use client'`. The
+rest of the post stays a Server Component, and its text ships as plain HTML.
+
+## Which MDX library should you choose today?
+
+This site uses `next-mdx-remote`. Its
+[repository is now archived](https://github.com/hashicorp/next-mdx-remote), so I
+would not pick it for a new project.
+
+For files inside your own repository, start with
+[`@next/mdx`](https://nextjs.org/docs/app/guides/mdx), the option in the Next.js
+documentation. It treats `.mdx` files as pages or imports, and the Markdown you
+write stays the same. What changes is the loading code around it, so moving
+later is a contained job.
+
+## What usually breaks?
+
+**1. Tables show up as rows of pipes.** Tables are not part of basic Markdown.
+You need the `remark-gfm` plugin shown above. This blog ran without it until a
+post with a table came out as raw text.
+
+**2. A stray `{` or `<` stops the build.** MDX reads both as code, so a sentence
+with `<5` or an unclosed brace fails. Put them in backticks, or escape them as
+`\{` and `\<`.
+
+**3. A component's props disappear.** Since version 6, `next-mdx-remote` blocks
+JavaScript expressions by default. `<Counter label="Clicks" />` keeps its prop.
+`<Counter start={5} />` loses it without an error. You can set `blockJS: false`
+in the options, but only for content you write yourself.
+
+**4. Words in braces vanish.** For the same reason, `use {name} here` is
+published as "use here". Nothing warns you, so search a new post for `{` outside
+code blocks.
+
+**5. Mixed date formats sort wrongly.** Frontmatter is just text. Use the same
+`YYYY-MM-DD` form everywhere, so posts sort the same way in every browser and
+build machine.
+
+## Where should you start?
+
+Write three real posts in plain Markdown first. If you never miss a component,
+you don't need MDX. If you do, the setup above is about 30 lines, and your
+existing posts will mostly work as they are.
+
+To publish the result for free, see
+[how to deploy Next.js to GitHub Pages](/cv/posts/deploy-nextjs-to-github-pages/),
+which is where this blog is hosted.

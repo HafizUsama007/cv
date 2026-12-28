@@ -1,64 +1,247 @@
 ---
-title: Why Multi-Tenant Apps Are the Future of Scalable Web Development
+title: 'Multi-Tenant Next.js App: Routing, Data Isolation and Domains'
 summary:
-  Explore how multi-tenant architecture can streamline infrastructure, reduce
-  costs, and deliver branded experiences across domains or subdomains for modern
-  web applications.
+  Build a multi-tenant Next.js app from one codebase. Tested code for subdomain
+  routing, database rules that keep customers apart, and a pre-launch checklist.
 image: /cv/images/posts/multi-tenant-apps.webp
 author: 'Hafiz Syed Usama Bin Qamar'
 publishedAt: '2025-05-20'
+updatedAt: '2026-12-28'
+tags:
+  - Multi-Tenant
+  - Next.js
+  - Vercel
+  - Postgres
+  - RLS
 ---
 
-Multi-tenant applications are revolutionizing how developers build and deploy
-web platforms. By serving multiple customers (tenants) from a single codebase,
-you can streamline infrastructure, reduce costs, and deliver branded experiences
-across domains or subdomains. Platforms like Zapier, Hashnode, and Super
-leverage this approach, and with tools like Next.js and Vercel, you can too. In
-this post, we'll explore why multi-tenant apps are a game-changer and how to get
-started.
+A multi-tenant app serves many customers from one codebase and one deployment.
+Each customer, or tenant, sees their own site and data, often on their own
+address such as `acme.yourapp.com`.
 
-## What Makes Multi-Tenant Apps Special?
+You need to solve three problems: work out which tenant a request is for, keep
+their data apart, and manage their domains. The second is the one that can end a
+business, so it gets the most space here.
 
-A multi-tenant app allows you to host multiple clients—each with their own
-domain (e.g., tenantcustomdomain.com) or subdomain (e.g.,
-tenant1.acme.com)—under one Next.js deployment. This setup offers:
+## Do you need multi-tenancy at all?
 
-- **Scalability**: Manage one codebase instead of multiple deployments.
-- **Cost Efficiency**: Reduce server and maintenance overhead.
-- **Branding Flexibility**: Support custom domains for premium clients while
-  offering subdomains for others.
-- **Seamless SSL and DNS**: Vercel handles SSL certificates and DNS routing
-  automatically, ensuring low-latency responses via its Anycast network.
+Vercel describes
+[two main patterns](https://vercel.com/docs/multi-tenant), and the choice comes
+down to how different your customers are:
 
-Popular use cases include content platforms (e.g., Read.cv), e-commerce builders
-(e.g., Typedream), and B2B SaaS tools (e.g., Cal). Whether you're building a
-blog platform or a SaaS product, multi-tenancy simplifies growth.
+| Situation                                              | Better fit             |
+| ------------------------------------------------------ | ---------------------- |
+| Same features, different content and branding          | One shared app         |
+| Customers need custom code or isolated infrastructure  | One project per tenant |
+| Two or three customers, all very different             | One project per tenant |
 
-## Getting Started with Next.js and Vercel
+With one shared app, a fix reaches everyone at once. So does a bug.
 
-To build a multi-tenant app:
+## How do you know which tenant a request is for?
 
-1. **Set Up Your Next.js Project**: Create a Next.js app and deploy it on
-   Vercel.
-2. **Configure Domains**: Add your apex domain (e.g., acme.com) and a wildcard
-   domain (e.g., \*.acme.com) in Vercel's project settings. Point your domain to
-   Vercel's nameservers (ns1.vercel-dns.com, ns2.vercel-dns.com) for wildcard
-   SSL support.
-3. **Handle Tenant Domains**: Use Vercel's TypeScript SDK to programmatically
-   add custom domains for tenants. For example, you can add customacmesite.com
-   to your project and trigger SSL certificate generation.
-4. **Verify Ownership**: Ensure tenants verify their custom domains by adding
-   TXT records, as unverified domains won't receive SSL certificates.
+Look at the host name. This function covers your main site, tenant subdomains and
+customers' own domains:
 
-## Pro Tip: Avoid Common Pitfalls
+```ts
+// lib/tenant-host.ts
+export type HostMatch =
+  | { kind: 'root' }
+  | { kind: 'tenant'; key: string }
 
-- **DNS Propagation**: DNS changes can take 24–48 hours. Use tools like
-  WhatsMyDNS to monitor progress.
-- **SEO Duplicate Content**: If a tenant uses both a subdomain and a custom
-  domain, set a canonical URL or redirect to the primary domain to avoid SEO
-  penalties.
-- **Wildcard Domains**: Always use Vercel's nameservers for wildcard subdomains
-  to enable automatic SSL.
+export function matchHost(rawHost: string, rootDomain: string): HostMatch {
+  const host = rawHost.toLowerCase().replace(/:\d+$/, '')
 
-Ready to scale your app? Multi-tenant architecture with Next.js and Vercel is
-your ticket to efficient, branded, and scalable web development.
+  if (host === rootDomain || host === `www.${rootDomain}`) {
+    return { kind: 'root' }
+  }
+
+  if (host.endsWith(`.${rootDomain}`)) {
+    return { kind: 'tenant', key: host.slice(0, -rootDomain.length - 1) }
+  }
+
+  // Anything else is a customer's own domain.
+  return { kind: 'tenant', key: host }
+}
+```
+
+Then send tenant requests to an internal folder. In Next.js 16 this file is
+called `proxy.ts`. In earlier versions it was
+[`middleware.ts`](https://nextjs.org/docs/app/api-reference/file-conventions/proxy).
+
+```ts
+// proxy.ts
+import { NextResponse, type NextRequest } from 'next/server'
+import { matchHost } from '@/lib/tenant-host'
+
+const ROOT_DOMAIN = process.env.ROOT_DOMAIN ?? 'localhost'
+
+export function proxy(request: NextRequest) {
+  const url = request.nextUrl.clone()
+  const match = matchHost(request.headers.get('host') ?? '', ROOT_DOMAIN)
+
+  if (match.kind === 'root') {
+    // Tenant pages are internal. Don't serve them on the main domain.
+    if (url.pathname === '/s' || url.pathname.startsWith('/s/')) {
+      return new NextResponse('Not found', { status: 404 })
+    }
+    return NextResponse.next()
+  }
+
+  url.pathname = `/s/${encodeURIComponent(match.key)}${url.pathname}`
+  return NextResponse.rewrite(url)
+}
+
+export const config = {
+  matcher: ['/((?!api|_next/static|_next/image|favicon.ico).*)']
+}
+```
+
+A visitor to `acme.yourapp.com/pricing` still sees that address, while Next.js
+renders `app/s/[tenant]/[[...path]]/page.tsx` with `tenant` set to `acme`. There
+the page looks the tenant up and calls `notFound()` if it doesn't exist.
+
+Tested on Next.js 16.5 with four kinds of request:
+
+| Request                          | Result                             |
+| -------------------------------- | ---------------------------------- |
+| `acme.example.test/pricing`      | Acme's pricing page                |
+| `shop.example.com/`              | The tenant that owns that domain   |
+| `example.test/s/acme`            | 404, so there is no duplicate page |
+| `acme.example.test/s/globex`     | Stays inside Acme                  |
+
+Two details to know:
+
+- **Caching.** The tenant is part of the internal path, so two tenants never
+  share a cached page. If you read the host inside the page instead, you have to
+  handle that yourself.
+- **Unknown tenants.** With streaming, Next.js may already have sent a 200 before
+  `notFound()` runs. It then
+  [adds a `noindex` tag](https://nextjs.org/docs/app/api-reference/functions/not-found)
+  instead. If you need a true 404 status, check the tenant in `proxy.ts`.
+
+The matcher skips `/api`, so API routes must work out the tenant themselves.
+
+## How do you keep one tenant's data away from another?
+
+Put a `tenant_id` on every row, and let the database enforce it. If you rely only
+on `where tenant_id = ...` in your code, one forgotten line shows a customer
+someone else's data.
+
+With Postgres on Supabase, Row Level Security (RLS) does this:
+
+```sql
+create table public.tenants (
+  id uuid primary key default gen_random_uuid(),
+  slug text not null unique
+    check (slug ~ '^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$'),
+  custom_domain text unique
+);
+
+create table public.tenant_members (
+  tenant_id uuid not null references public.tenants (id) on delete cascade,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  primary key (tenant_id, user_id)
+);
+
+create table public.projects (
+  id uuid primary key default gen_random_uuid(),
+  tenant_id uuid not null references public.tenants (id) on delete cascade,
+  slug text not null,
+  name text not null,
+  unique (tenant_id, slug)
+);
+
+alter table public.tenants enable row level security;
+alter table public.tenant_members enable row level security;
+alter table public.projects enable row level security;
+
+grant select on public.tenant_members to authenticated;
+grant select, insert, update, delete on public.projects to authenticated;
+
+create policy "Users see own memberships"
+on public.tenant_members for select
+to authenticated
+using (user_id = (select auth.uid()));
+
+create policy "Members manage tenant projects"
+on public.projects for all
+to authenticated
+using (
+  tenant_id in (
+    select tenant_id from public.tenant_members
+    where user_id = (select auth.uid())
+  )
+)
+with check (
+  tenant_id in (
+    select tenant_id from public.tenant_members
+    where user_id = (select auth.uid())
+  )
+);
+```
+
+Tested on Postgres with two tenants and one user in each, each user saw only
+their own project. Inserting a project into the other tenant was rejected, and
+updating the other tenant's project changed 0 rows.
+
+Three choices in there are easy to miss:
+
+- **`unique (tenant_id, slug)`** lets two customers both have a project called
+  `site`. A plain `unique (slug)` would not.
+- **The `slug` check** allows only names that work as a subdomain. Also keep a
+  list of reserved names, such as `www`, `app`, `api` and `admin`.
+- **`tenants` has no policy**, so app users can't read it. Your server looks
+  tenants up with a secret key, which ignores RLS. Every query that uses that key
+  needs its own tenant check.
+
+If a policy returns nothing when it shouldn't, work through
+[why Supabase RLS isn't working](/cv/posts/supabase-rls-not-working/).
+
+## How do subdomains and custom domains work on Vercel?
+
+For subdomains, add a wildcard such as `*.yourapp.com` to your project. Vercel
+needs to answer a DNS check to issue that certificate, so either
+[use its nameservers or delegate the check](https://vercel.com/docs/multi-tenant/domain-management).
+
+For customers' own domains, you add each one through the API and show the customer
+which DNS records to create. I cover that in
+[adding custom domains to a multi-tenant app](/cv/posts/custom-domains-multi-tenant/).
+
+The plan limits are worth knowing before you set prices:
+
+| Feature                        | Hobby | Pro              | Enterprise       |
+| ------------------------------ | ----- | ---------------- | ---------------- |
+| Custom domains per project     | 50    | 100,000 (soft)   | 1,000,000 (soft) |
+| Wildcard domains               | Yes   | Yes              | Yes              |
+| Preview URLs for each tenant   | No    | No               | Yes              |
+
+These come from [Vercel's limits page](https://vercel.com/docs/multi-tenant/limits).
+On Hobby and Pro, you can still
+[test every tenant on a preview deployment](/cv/posts/preview-urls-multi-tenant/)
+with a small workaround.
+
+## Can one tenant attack another through cookies?
+
+Yes, if tenants can run their own scripts on your subdomains. A script on
+`tenant1.yourapp.com` can set a cookie for all of `yourapp.com`, and the browser
+will then send it to every other tenant and to your dashboard.
+
+- Keep your dashboard and login on a different domain from tenant sites.
+- Don't set a `Domain` on session cookies, and start their names with `__Host-`.
+
+Vercel's guide covers the
+[longer-term fix, the Public Suffix List](https://vercel.com/docs/multi-tenant/domain-management).
+
+## What should you check before launch?
+
+- Two test users in two tenants cannot read or change each other's rows
+- Every table with customer data has a `tenant_id` and RLS switched on
+- Every server query that uses a secret key filters by tenant
+- Reserved names can't be registered as a tenant
+- File storage, background jobs and exports are separated by tenant too
+- A tenant on both a subdomain and a custom domain has one main address, with the
+  other redirecting to it
+- You know how to export and delete one tenant's data
+
+Test the first item again every time you add a table. That is where leaks tend to
+start.

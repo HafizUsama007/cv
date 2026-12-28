@@ -1,0 +1,245 @@
+---
+title: 'Next.js Contact Form Without a Backend (Static Site)'
+summary:
+  Add a working contact form to a static Next.js site with Web3Forms and Zod.
+  Includes validation, error handling, spam protection and privacy notes.
+author: 'Hafiz Syed Usama Bin Qamar'
+publishedAt: '2026-12-28'
+tags:
+  - Next.js
+  - Forms
+  - Web3Forms
+  - Zod
+  - Static Export
+---
+
+A static site has no server, so it cannot send email. The usual answer is a form
+service: the visitor's browser sends the message to the service, and the service
+emails it to you.
+
+This portfolio works that way, using [Web3Forms](https://web3forms.com). This guide
+builds the same thing in one file, then covers what most tutorials skip: failed
+sends, spam, and what to tell visitors about their data.
+
+## Should you use a form service or your own server?
+
+| Your situation                                    | Use                                   |
+| ------------------------------------------------- | ------------------------------------- |
+| Static site, one contact form                     | A form service                        |
+| You already have a server, or host on Vercel      | A Server Action and an email provider |
+| Messages must be saved in your own database       | Your own server                       |
+| Health, financial or other sensitive information  | Your own server, with proper advice   |
+
+The last row matters. A form service keeps a copy of what people send. For a
+portfolio that is usually fine. For patient details it isn't.
+
+## Step 1: Get an access key
+
+Enter your email address on the Web3Forms site and it sends you a key. Save it in
+`.env.local`:
+
+```bash
+NEXT_PUBLIC_WEB3FORMS_KEY=your-key-here
+```
+
+The name starts with `NEXT_PUBLIC_`, so visitors can see the key. For most keys
+that would be a serious mistake. Here it is expected:
+[Web3Forms says the key is public](https://docs.web3forms.com/getting-started/faq)
+and can only be used to send you email. Don't copy this pattern for a key from an
+email provider such as Resend, which must stay on a server.
+
+## Step 2: Build the form
+
+Install [Zod](https://zod.dev) with `npm install zod`. It checks the values before
+they are sent.
+
+```tsx
+// components/contact-form.tsx
+'use client'
+
+import { useState, type FormEvent } from 'react'
+import { z } from 'zod'
+
+const schema = z.object({
+  name: z.string().trim().min(2, 'Please enter your name.'),
+  email: z.string().trim().email('Please enter a valid email address.'),
+  message: z
+    .string()
+    .trim()
+    .min(10, 'Please write at least 10 characters.')
+    .max(5000, 'Please keep it under 5,000 characters.')
+})
+
+type Status = 'idle' | 'sending' | 'sent' | 'failed'
+type Errors = Partial<Record<keyof z.infer<typeof schema>, string[]>>
+
+export default function ContactForm() {
+  const [status, setStatus] = useState<Status>('idle')
+  const [errors, setErrors] = useState<Errors>({})
+
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = event.currentTarget
+    const parsed = schema.safeParse(Object.fromEntries(new FormData(form)))
+
+    if (!parsed.success) {
+      setErrors(parsed.error.flatten().fieldErrors)
+      return
+    }
+
+    setErrors({})
+    setStatus('sending')
+
+    try {
+      const response = await fetch('https://api.web3forms.com/submit', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json'
+        },
+        body: JSON.stringify({
+          access_key: process.env.NEXT_PUBLIC_WEB3FORMS_KEY,
+          subject: `New message from ${parsed.data.name}`,
+          ...parsed.data
+        }),
+        signal: AbortSignal.timeout(15_000)
+      })
+      const result = await response.json()
+      if (!response.ok || !result.success) throw new Error('Not sent')
+
+      form.reset()
+      setStatus('sent')
+    } catch {
+      setStatus('failed')
+    }
+  }
+
+  return (
+    <form onSubmit={handleSubmit} noValidate>
+      <label htmlFor='name'>Name</label>
+      <input
+        id='name'
+        name='name'
+        autoComplete='name'
+        aria-describedby='name-error'
+      />
+      <p id='name-error'>{errors.name?.[0]}</p>
+
+      <label htmlFor='email'>Email</label>
+      <input
+        id='email'
+        name='email'
+        type='email'
+        autoComplete='email'
+        aria-describedby='email-error'
+      />
+      <p id='email-error'>{errors.email?.[0]}</p>
+
+      <label htmlFor='message'>Message</label>
+      <textarea
+        id='message'
+        name='message'
+        rows={6}
+        aria-describedby='message-error'
+      />
+      <p id='message-error'>{errors.message?.[0]}</p>
+
+      <button type='submit' disabled={status === 'sending'}>
+        {status === 'sending' ? 'Sending…' : 'Send message'}
+      </button>
+
+      <p role='status'>
+        {status === 'sent' && 'Thanks, your message was sent.'}
+        {status === 'failed' &&
+          'Your message was not sent. Please try again, or email me directly.'}
+      </p>
+    </form>
+  )
+}
+```
+
+Four details are there on purpose:
+
+- **The form is cleared only after success.** Nothing is more annoying than
+  writing a long message and losing it to a network error.
+- **Both `response.ok` and `result.success` are checked,** so an error reply is
+  never shown as a success.
+- **There is a 15-second limit.** Without one, a stalled connection leaves the
+  button on "Sending…" for a long time.
+- **`role='status'`** makes screen readers announce the result.
+
+## Step 3: Set the key where you deploy
+
+`.env.local` is not in your repository, so your deployment doesn't have it. Next.js
+copies the value in at build time, which means a missing key gives no build error.
+The form simply fails on the live site.
+
+On GitHub Actions, add a repository secret and pass it to the build:
+
+```yaml
+- run: npm run build
+  env:
+    NEXT_PUBLIC_WEB3FORMS_KEY: ${{ secrets.NEXT_PUBLIC_WEB3FORMS_KEY }}
+```
+
+The full workflow is in
+[deploying Next.js to GitHub Pages](/cv/posts/deploy-nextjs-to-github-pages/).
+
+## Why does the form work locally but not when deployed?
+
+Open your browser's developer tools, go to **Network**, and send a test message.
+
+| What you see                       | Likely cause                                                   |
+| ---------------------------------- | -------------------------------------------------------------- |
+| No `access_key` in the request     | The key was missing when the site was built                    |
+| 429                                | Too many tests in a short time. Wait, then try again           |
+| Success, but no email              | Check spam, then the address you registered with               |
+| Works on localhost only            | Web3Forms blocks some free subdomains                          |
+
+On the last one, its
+[troubleshooting page](https://docs.web3forms.com/getting-started/troubleshooting)
+says you may need a custom domain or a paid plan. The same page says to call the
+service from the browser. Calls from a server are blocked by default.
+
+## How do you stop spam?
+
+Web3Forms filters messages on its side. If spam still gets through:
+
+1. **Add a captcha.** [hCaptcha](https://docs.web3forms.com/getting-started/customizations/spam-protection/hcaptcha)
+   works without your own hCaptcha account. Switch it on in the dashboard as well,
+   or bots can skip it.
+2. **Restrict the key to your domain.** This needs a paid plan, and the form then
+   stops working on localhost.
+
+Many guides suggest a hidden "honeypot" field. Web3Forms now calls its own
+version deprecated and
+[less effective](https://docs.web3forms.com/getting-started/customizations/spam-protection/spam-protection).
+
+Remember that your Zod checks run in the visitor's browser. They help honest
+people fix mistakes. They don't stop anyone who sends requests directly.
+
+## What should your privacy policy say?
+
+People are giving you a name and an email address, so tell them where it goes:
+
+- What you collect, and that you use it to reply
+- Which service handles it, with a link to its policy
+- How long it is kept
+- How to ask for it to be deleted
+
+Web3Forms says it
+[keeps submissions for three years by default](https://docs.web3forms.com/getting-started/faq),
+and may store the sender's IP address. You can shorten that to as little as seven
+days in the form's settings. If the message is already in your inbox, there is
+little reason to keep a second copy for years.
+
+## What should you test before you share the site?
+
+- Send a message from the live site, not localhost
+- Reply to the email, and check that it goes to the visitor
+- Submit an empty form, and one with a bad email address
+- Switch off your network and submit. The text should still be there
+- Complete the form using only the keyboard
+
+Repeat the first test every few months. A broken contact form is silent: you
+don't get an error, you just stop hearing from people.

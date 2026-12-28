@@ -1,0 +1,303 @@
+---
+title: 'Supabase RLS Not Working? Empty Results, 42501 and Silent Updates'
+summary:
+  Supabase query returns nothing, or fails with error 42501? Match your symptom
+  to its cause, fix it with tested SQL, and check your rules as a real user.
+author: 'Hafiz Syed Usama Bin Qamar'
+publishedAt: '2026-12-28'
+tags:
+  - Supabase
+  - RLS
+  - Postgres
+  - Security
+  - Lovable
+faq:
+  - question: "Why does my Supabase query return an empty array with no error?"
+    answer: "Row Level Security hides rows you are not allowed to see and does not report an error. Either no SELECT policy matches, or the request is not signed in."
+  - question: "What does error 42501 mean in Supabase?"
+    answer: "Postgres refused the request. Read the message: 'permission denied for table' means a missing grant, and 'violates row-level security policy' means a policy rejected the row."
+  - question: "Why does it work in the SQL Editor but not in my app?"
+    answer: "The SQL Editor runs as an administrator, which skips Row Level Security. Switch to the authenticated role in your test to see what a user sees."
+  - question: "Can I turn RLS off to fix it?"
+    answer: "Not on a table your app can reach. Anyone with your public key could then read or change every row."
+---
+
+When Row Level Security (RLS) blocks something in Supabase, it often doesn't tell
+you. A read returns an empty list. An update reports success and changes nothing.
+Only some failures give an error, and two different problems share the same code,
+`42501`.
+
+RLS is the set of database rules that decides which rows each user can see or
+change. Every query and result below was run on Postgres, so you can compare them
+with what you see.
+
+## What does your symptom mean?
+
+| What you see                                              | Likely cause                         | Go to   |
+| --------------------------------------------------------- | ------------------------------------ | ------- |
+| Empty list, no error                                      | No matching read rule                | Cause 1 |
+| `permission denied for table`                             | Missing grant                        | Cause 2 |
+| `new row violates row-level security policy`              | Insert blocked, or can't be read back | Cause 3 |
+| Update succeeds, nothing changes                          | No read rule for that row            | Cause 4 |
+| `infinite recursion detected in policy`                   | A rule that reads its own table      | Cause 5 |
+| Users see too much                                        | An extra rule, a view, or a column   | Cause 6 |
+
+## How do you see what a real user sees?
+
+Do this first. The Supabase SQL Editor runs as an administrator, so RLS doesn't
+apply there. A query that works in the editor proves nothing about your app.
+
+Copy a user's ID from **Authentication → Users**, then run:
+
+```sql
+begin;
+set local role authenticated;
+set local request.jwt.claims = '{"sub": "PASTE-USER-ID-HERE"}';
+
+select * from public.notes;
+
+rollback;
+```
+
+Now the database treats you as that user. `rollback` undoes everything, so you can
+try updates and deletes safely. Use `set local role anon;` for a visitor who isn't
+signed in.
+
+The examples use this table:
+
+```sql
+create table public.notes (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references auth.users (id) default auth.uid(),
+  body text not null
+);
+
+alter table public.notes enable row level security;
+```
+
+## Cause 1: Why is the result empty with no error?
+
+RLS is on, and no rule lets this user read the rows. Postgres hides them and
+returns an empty list. It isn't an error, because "you can see no rows" is a valid
+answer.
+
+```sql
+create policy "Users read own notes"
+on public.notes for select
+to authenticated
+using ((select auth.uid()) = user_id);
+```
+
+If you already have a rule like this, check three things:
+
+- **Is the request signed in?** Without a session, `auth.uid()` is empty and
+  matches nothing. On a server, make sure you use the client that reads the user's
+  cookies.
+- **Who owns the row?** Rows added from the dashboard may have an empty or
+  different `user_id`.
+- **Is the rule for the right role?** A rule `to anon` does nothing for people who
+  are signed in.
+
+## Cause 2: Why does it say "permission denied for table"?
+
+```txt
+42501: permission denied for table notes
+```
+
+Postgres checks two things. **Grants** decide whether a role can use the table at
+all. **Policies** decide which rows. This error comes from the first check, so your
+policy never ran, and changing it won't help.
+
+```sql
+grant select, insert, update, delete on public.notes to authenticated;
+```
+
+You will meet this more often from now on. Supabase used to grant access to new
+tables automatically, and it is
+[changing that default](https://supabase.com/docs/guides/api/securing-your-api).
+SQL from an older tutorial may be missing its `grant` line.
+
+## Cause 3: Why does an insert violate the policy?
+
+```txt
+42501: new row violates row-level security policy for table "notes"
+```
+
+There are two causes, and the message is the same for both.
+
+**The row belongs to someone else.** An insert needs a rule with `with check`, and
+the new row has to pass it:
+
+```sql
+create policy "Users add own notes"
+on public.notes for insert
+to authenticated
+with check ((select auth.uid()) = user_id);
+```
+
+**The row can't be read back.** This one wastes hours. In JavaScript, adding
+`.select()` asks the database to return the new row, which needs a read rule too:
+
+```ts
+await supabase.from('notes').insert({ body: 'Hi' })          // works
+await supabase.from('notes').insert({ body: 'Hi' }).select() // 42501
+```
+
+With an insert rule but no read rule, the first line worked and the second failed
+in testing. Add the read rule from Cause 1.
+
+## Cause 4: Why does an update do nothing?
+
+An update has to find the row before it can change it, and finding it needs a read
+rule. With only an update rule, the test query changed **0 rows** and gave no error.
+Adding the read rule changed it to 1.
+
+```sql
+create policy "Users edit own notes"
+on public.notes for update
+to authenticated
+using ((select auth.uid()) = user_id)
+with check ((select auth.uid()) = user_id);
+```
+
+In your app, don't treat "no error" as success. Ask for the row back and check that
+you got one:
+
+```ts
+const { data, error } = await supabase
+  .from('notes')
+  .update({ body })
+  .eq('id', id)
+  .select()
+
+if (error) throw error
+if (data.length === 0) throw new Error('Note not found, or not yours')
+```
+
+## Cause 5: What causes infinite recursion in a policy?
+
+```txt
+42P17: infinite recursion detected in policy for relation "team_members"
+```
+
+The rule on a table reads the same table, which runs the rule again, and so on. It
+usually happens with teams: "you can see members of teams you belong to".
+
+```sql
+-- Broken: the rule on team_members reads team_members
+using (team_id in (
+  select team_id from team_members where user_id = (select auth.uid())
+))
+```
+
+Move the lookup into a function that runs with its owner's rights, so the rule
+isn't triggered again:
+
+```sql
+create schema if not exists private;
+grant usage on schema private to authenticated;
+
+create function private.my_team_ids()
+returns setof bigint
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select team_id from public.team_members
+  where user_id = (select auth.uid())
+$$;
+
+revoke execute on function private.my_team_ids() from public;
+grant execute on function private.my_team_ids() to authenticated;
+
+create policy "Members see their team"
+on public.team_members for select
+to authenticated
+using (team_id in (select private.my_team_ids()));
+```
+
+Keep the function in a schema your API doesn't expose, as `private` is here. A
+function like this skips RLS, so
+[Supabase warns against](https://supabase.com/docs/guides/database/postgres/row-level-security)
+putting one where the API can call it.
+
+## Cause 6: Why can users see or change too much?
+
+This is the dangerous direction, because nothing looks broken.
+
+**An old rule is still there.** Several rules for the same action are joined with
+"or", so the loosest one wins. In testing, one leftover `using (true)` rule showed
+every row, even with a strict rule beside it. List them all:
+
+```sql
+select tablename, policyname, cmd, roles, qual, with_check
+from pg_policies
+where schemaname = 'public'
+order by tablename, cmd;
+```
+
+**A view skips the rules.** By default, a view runs with its owner's rights. A test
+view over `notes` returned everyone's notes until this was set:
+
+```sql
+alter view public.notes_view set (security_invoker = true);
+```
+
+**The row is right, but the column isn't.** RLS works on whole rows. If users can
+update their own profile, and the profile holds a `plan` column, they can give
+themselves the paid plan. A policy can't fix that easily, but a column grant can:
+
+```sql
+revoke update on public.profiles from authenticated;
+grant update (display_name) on public.profiles to authenticated;
+```
+
+After this, changing `plan` failed with `permission denied`, and changing
+`display_name` still worked. I found this same mistake in a real Lovable app, and
+wrote about it in
+[why a Stripe webhook doesn't update Supabase](/cv/posts/stripe-webhook-not-updating-supabase/).
+
+## Should you use the secret key to get around it?
+
+Not in the browser, ever. The secret key ignores every rule, so anyone who finds it
+has your whole database. On a server it has its place, such as payment webhooks and
+admin jobs. There, your code must do the checking that RLS no longer does.
+
+## How do you stop it from breaking again?
+
+Test each table with two users, not one. For every table, check that:
+
+- User A can read, add, change and delete their own row
+- User A can't read or change user B's row
+- User A can't add a row with user B's ID
+- A visitor who isn't signed in gets nothing
+
+Supabase can
+[run these as automated tests](https://supabase.com/docs/guides/database/postgres/row-level-security)
+with `supabase test db`. If you do it by hand, repeat it whenever you or your AI
+tool changes a policy. For the wider list, use the
+[production checklist](/cv/posts/lovable-app-production-checklist/).
+
+## FAQ
+
+### Why does my Supabase query return an empty array with no error?
+
+Row Level Security hides rows you are not allowed to see and does not report an
+error. Either no SELECT policy matches, or the request is not signed in.
+
+### What does error 42501 mean in Supabase?
+
+Postgres refused the request. Read the message: "permission denied for table" means
+a missing grant, and "violates row-level security policy" means a policy rejected
+the row.
+
+### Why does it work in the SQL Editor but not in my app?
+
+The SQL Editor runs as an administrator, which skips Row Level Security. Switch to
+the `authenticated` role in your test to see what a user sees.
+
+### Can I turn RLS off to fix it?
+
+Not on a table your app can reach. Anyone with your public key could then read or
+change every row.

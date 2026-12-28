@@ -1,0 +1,195 @@
+---
+title: 'RAG Evaluation: Measure Retrieval Before You Change Anything'
+summary:
+  Test a RAG pipeline with 20 questions and 30 lines of TypeScript. Learn hit
+  rate and MRR, with real results from comparing chunk sizes on this blog.
+author: 'Hafiz Syed Usama Bin Qamar'
+publishedAt: '2026-12-28'
+tags:
+  - RAG
+  - Evaluation
+  - LLM
+  - TypeScript
+  - Vector Search
+---
+
+When a RAG app gives a bad answer, first find out whether the right text reached the
+model at all. If it didn't, no prompt will fix it. You can measure this with about
+20 questions, a short script and no AI calls.
+
+RAG (retrieval-augmented generation) means searching your documents first, then
+giving the results to a language model to answer from. If you haven't built one yet,
+start with the
+[practical guide to RAG with LangChain](/cv/posts/building-rag-apps-with-langchain/).
+
+## Is it a search problem or an answer problem?
+
+Take one bad answer and read the chunks that were sent to the model.
+
+| The right text was in the chunks? | The answer was | The problem is                       |
+| --------------------------------- | -------------- | ------------------------------------ |
+| No                                | Wrong          | Search                               |
+| Yes                               | Wrong          | The prompt or the model              |
+| No                                | Right          | Luck, or the model already knew it   |
+| Yes                               | Right          | Nothing                              |
+
+The third row is a trap. The answer looks fine today, and it will fail when your
+document says something the model doesn't expect.
+
+## Which two numbers do you need?
+
+**Hit rate at k** is how often the right text appears in the first `k` results. If
+you send 4 chunks to the model and the right one is there for 15 of 20 questions,
+hit rate at 4 is 0.75. It answers "could the model have got this right?"
+
+**MRR** (mean reciprocal rank) also looks at position. First place scores 1, second
+0.5, third 0.33, and a miss scores 0. The average tells you how close to the top the
+right text is.
+
+Start with hit rate. Use MRR to choose between two setups with a similar hit rate.
+
+## How do you write the test questions?
+
+For each question, save a short piece of text that must appear in a correct chunk:
+
+```ts
+type Case = { question: string; answer: string }
+
+const cases: Case[] = [
+  {
+    question: 'How long does Stripe keep retrying a webhook that failed?',
+    answer: 'for up to three days'
+  },
+  {
+    question: 'Can I change the hosting region afterwards?',
+    answer: 'The region is permanent'
+  }
+]
+```
+
+Save the **text**, not a chunk ID. IDs change whenever you split the documents
+differently, and then your test set is useless exactly when you need it.
+
+- **Use your users' words.** Copy real questions from support messages or search
+  logs if you have them.
+- **Don't copy the document's wording.** "Can I change the hosting region
+  afterwards?" is a fair test. "Is the region permanent?" is too easy.
+- **Include hard ones:** abbreviations, product names, and questions with two parts.
+- **Check that every answer exists** in the documents, or you will chase a miss that
+  can't be fixed.
+
+Twenty questions take about an hour, and are enough to start.
+
+## What does the script look like?
+
+```ts
+type Chunk = { id: string; text: string }
+type Retriever = (question: string) => Promise<Chunk[]>
+
+async function evaluate(retrieve: Retriever, cases: Case[], k: number) {
+  let hits = 0
+  let reciprocalRanks = 0
+  const misses: string[] = []
+
+  for (const { question, answer } of cases) {
+    const results = (await retrieve(question)).slice(0, k)
+    const rank = results.findIndex(chunk => chunk.text.includes(answer))
+
+    if (rank === -1) {
+      misses.push(question)
+      continue
+    }
+    hits += 1
+    reciprocalRanks += 1 / (rank + 1)
+  }
+
+  return {
+    hitRate: hits / cases.length,
+    mrr: reciprocalRanks / cases.length,
+    misses
+  }
+}
+```
+
+`retrieve` is whatever search you use now. With LangChain, that is a small wrapper:
+
+```ts
+const retrieve: Retriever = async question => {
+  const docs = await vectorStore.similaritySearch(question, 10)
+  return docs.map((doc, i) => ({ id: String(i), text: doc.pageContent }))
+}
+```
+
+Always print `misses`. The score tells you that something is wrong. The list tells
+you what.
+
+## A real example: which chunk size is best?
+
+This test used eight posts from this blog, 20 questions, and plain keyword search
+(BM25) without any embeddings. Your numbers will differ. The point is how easy it is
+to read the result wrongly.
+
+First, always sending 4 chunks:
+
+| Chunk size       | Hit rate at 4 | MRR  | Text sent to the model |
+| ---------------- | ------------- | ---- | ---------------------- |
+| 400 characters   | 0.60          | 0.45 | 1,600 characters       |
+| 800 characters   | 0.75          | 0.63 | 3,200 characters       |
+| 1,600 characters | 0.85          | 0.68 | 6,400 characters       |
+| 3,200 characters | 0.85          | 0.68 | 12,800 characters      |
+
+Bigger looks better. But bigger chunks also send more text, so of course they
+contain the answer more often. A fair comparison keeps the **total text** the same.
+Here every setup sends 6,400 characters:
+
+| Chunk size       | Chunks sent | Hit rate | MRR  |
+| ---------------- | ----------- | -------- | ---- |
+| 400 characters   | 16          | 0.85     | 0.48 |
+| 800 characters   | 8           | 0.90     | 0.65 |
+| 1,600 characters | 4           | 0.85     | 0.68 |
+| 3,200 characters | 2           | 0.75     | 0.65 |
+
+Now the largest size is the worst, not joint best. The middle two are close, and
+with 20 questions, one question is worth 0.05. So 0.90 against 0.85 is a single
+question, which is not enough to pick a winner. Either size is reasonable here.
+
+## What do the misses tell you?
+
+These were among the misses at 800 characters:
+
+- "Can I move my app off Lovable Cloud later?" The post says "no migration path
+  out".
+- "Which key ignores all row level security?" The post says "bypasses every RLS
+  rule".
+
+The meaning matches and the words don't. That is the weakness of keyword search, and
+what embeddings are good at. Reading misses this way tells you what to try next:
+
+| The misses are mostly                     | Try                                               |
+| ----------------------------------------- | ------------------------------------------------- |
+| Same meaning, different words             | Embeddings, or rewriting the question first       |
+| Names, codes and abbreviations            | Adding keyword search next to embeddings          |
+| The right text is found, but ranked low   | A reranker                                        |
+| Half the answer is in the next chunk      | More overlap, or splitting by heading             |
+| The answer isn't in your documents        | Writing the missing document                      |
+
+The last row is more common than people expect, and it is not an AI problem at all.
+
+## How do you use this day to day?
+
+1. Run the script and save the score.
+2. Change **one** thing.
+3. Run it again, and compare both the score and the list of misses.
+4. Keep the change only if it clearly helps.
+
+Then add every real failure to the test set. After a few months, you have a set built
+from your own users' questions, which is worth more than any public benchmark.
+
+## What does this not measure?
+
+Whether the final answer is right. A model can receive the correct text and still
+misread it, or add something that isn't there. For that, read a sample of answers by
+hand each week, and check whether each claim appears in the chunks.
+
+Do the search test first anyway. It is cheap, it gives the same result every time,
+and it tells you which half of the system to work on.

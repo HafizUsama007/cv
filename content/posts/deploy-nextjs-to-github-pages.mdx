@@ -1,0 +1,236 @@
+---
+title: 'Deploy Next.js to GitHub Pages: Static Export, Step by Step'
+summary:
+  Host a Next.js site free on GitHub Pages. Tested config, a GitHub Actions
+  workflow, and fixes for broken images, missing styles and 404 pages.
+author: 'Hafiz Syed Usama Bin Qamar'
+publishedAt: '2026-12-28'
+tags:
+  - Next.js
+  - GitHub Pages
+  - GitHub Actions
+  - Static Export
+faq:
+  - question: "Can GitHub Pages run a Next.js server?"
+    answer: "No. GitHub Pages only serves files, so you have to use a static export. Server Actions, cookies, redirects in next.config and on-demand image optimisation are not available."
+  - question: "Why do my images 404 on GitHub Pages?"
+    answer: "Next.js adds basePath to links but not to image paths given as text. Add the repository name yourself, for example /my-repo/photo.jpg, or import the image file instead."
+  - question: "Does robots.txt work on a project site?"
+    answer: "Not at username.github.io/my-repo/robots.txt. Search engines read robots.txt only from the root of the domain. Submit your sitemap in Google Search Console instead, or use a custom domain."
+---
+
+You can host a Next.js site on GitHub Pages for free if every page can be built in
+advance. You switch on static export, tell Next.js the name of your repository,
+and let GitHub Actions publish the `out` folder.
+
+This blog is hosted that way. The steps below use Next.js 16.5, and most of the
+fixes come from problems this site has had.
+
+## Will your site work on GitHub Pages?
+
+GitHub Pages serves files. It does not run code. That rules out some
+[Next.js features](https://nextjs.org/docs/app/guides/static-exports):
+
+| Works                                   | Does not work                                 |
+| --------------------------------------- | --------------------------------------------- |
+| Pages and Server Components, at build   | Server Actions                                |
+| `generateStaticParams`                  | Pages created on demand                       |
+| Client Components and browser `fetch`   | Cookies and headers on the server             |
+| `sitemap.ts` and `robots.ts`            | `redirects` and `rewrites` in `next.config`   |
+| Images served as they are               | The default image optimiser                   |
+
+GitHub also says Pages is
+[not for running an online business or shop](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits).
+A portfolio, blog or documentation site is a good match.
+
+## Step 1: What goes in the Next.js config?
+
+```ts
+// next.config.ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  output: 'export',
+  basePath: '/my-repo',
+  trailingSlash: true,
+  images: { unoptimized: true }
+}
+
+export default nextConfig
+```
+
+- **`output: 'export'`** writes plain files to `out`.
+- **`basePath`** is your repository name, because the site lives at
+  `username.github.io/my-repo`. Leave it out if the repository is called
+  `username.github.io`, or if you use your own domain.
+- **`trailingSlash`** creates `about/index.html`, so `/about/` opens directly.
+- **`unoptimized`** is needed because nothing on GitHub Pages can resize images.
+
+**Starting from a new project?** The current template also switches on
+`cacheComponents` and `partialPrefetching`. Neither is
+[supported with static export](https://nextjs.org/docs/app/guides/static-exports),
+and the build fails with `cacheComponents` on. Delete both lines.
+
+## Step 2: Which pages need changes?
+
+**Pages with a `[slug]`** must list every address in advance:
+
+```tsx
+// app/posts/[slug]/page.tsx
+import { getSlugs, getPostBySlug } from '@/lib/posts'
+
+export function generateStaticParams() {
+  return getSlugs().map(slug => ({ slug }))
+}
+
+type Props = { params: Promise<{ slug: string }> }
+
+export default async function PostPage({ params }: Props) {
+  const { slug } = await params
+  const { metadata } = getPostBySlug(slug)
+  return <h1>{metadata.title}</h1>
+}
+```
+
+**`sitemap.ts` and `robots.ts`** need one extra line. Without it, the build stops
+with an error that `dynamic = "force-static"` is not configured:
+
+```ts
+export const dynamic = 'force-static'
+```
+
+## Step 3: How does GitHub publish the site?
+
+In your repository, open **Settings → Pages** and set the source to **GitHub
+Actions**. Then add this file:
+
+```yaml
+# .github/workflows/deploy.yml
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: ./out
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
+```
+
+Push to `main`, open the **Actions** tab, and wait for both jobs to turn green.
+Commit `package-lock.json` too, because `npm ci` needs it.
+
+If the build uses environment variables, add them as repository secrets and pass
+them to the build step with `env:`. Anything starting with `NEXT_PUBLIC_` still
+ends up in the public files, even when it is stored as a secret.
+
+## Why do images 404 on GitHub Pages?
+
+Next.js adds `basePath` to links but
+[not to image paths you type as text](https://nextjs.org/docs/app/api-reference/config/next-config-js/basePath).
+In a test build, `/next.svg` stayed `/next.svg`, which points outside the site.
+
+```tsx
+<Link href='/posts/hello'>Read</Link>          // becomes /my-repo/posts/hello/
+<Image src='/next.svg' ... />                  // broken
+<Image src='/my-repo/next.svg' ... />          // works
+```
+
+Importing the file avoids the problem, because Next.js then works out the path:
+
+```tsx
+import photo from '@/public/photo.jpg'
+
+<Image src={photo} alt='Me at my desk' />
+```
+
+The same applies to paths in Markdown files, icons and social share images.
+
+## What else tends to go wrong?
+
+**Everything works locally, but the live page has no styling.** The `basePath`
+does not match the repository name. Check capital letters as well.
+
+**Redirects do nothing.** `redirects()` in the config is skipped, with a warning
+in the build log. For a moved page, keep a small page at the old address that
+links to the new one.
+
+**Social share previews show no image.** GitHub Pages decides a file's type from
+its ending. A generated `opengraph-image` file has no ending, so this site uses a
+normal `og.png` instead.
+
+**`robots.txt` is ignored.** Search engines read it only from the root of a
+domain, and yours is at `/my-repo/robots.txt`. Submit your sitemap address in
+Google Search Console instead.
+
+**The root address is a 404.** `username.github.io` on its own is a separate site.
+To fill it, create a repository with exactly that name.
+
+## How do you move to your own domain later?
+
+1. Add the domain under **Settings → Pages**, and create the DNS records GitHub
+   asks for.
+2. Remove `basePath` from the config, and the repository name from image paths.
+3. Update the address used in canonical tags and the sitemap.
+4. Rebuild, then switch on **Enforce HTTPS**.
+
+Do all four in one go. If only the domain changes, the site looks for its styles
+under `/my-repo` and loads without them. Keep the site address and base path in
+one config file from day one, and this becomes a five-minute job.
+
+## What about a contact form?
+
+A static site cannot send email by itself, but a form service can do it from the
+browser. See
+[how to add a contact form to a static Next.js site](/cv/posts/nextjs-contact-form-without-backend/).
+
+## FAQ
+
+### Can GitHub Pages run a Next.js server?
+
+No. GitHub Pages only serves files, so you have to use a static export. Server
+Actions, cookies, redirects in `next.config` and on-demand image optimisation are
+not available.
+
+### Why do my images 404 on GitHub Pages?
+
+Next.js adds `basePath` to links but not to image paths given as text. Add the
+repository name yourself, for example `/my-repo/photo.jpg`, or import the image
+file instead.
+
+### Does robots.txt work on a project site?
+
+Not at `username.github.io/my-repo/robots.txt`. Search engines read `robots.txt`
+only from the root of the domain. Submit your sitemap in Google Search Console
+instead, or use a custom domain.

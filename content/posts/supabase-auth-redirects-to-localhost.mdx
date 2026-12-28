@@ -1,0 +1,222 @@
+---
+title: 'Supabase Auth Redirects to Localhost or the Wrong Page? 6 Fixes'
+summary:
+  Confirmation or password reset links opening localhost, your home page or an
+  expired-link error? Match the symptom to one of 6 causes and fix it.
+author: 'Hafiz Syed Usama Bin Qamar'
+publishedAt: '2026-12-28'
+tags:
+  - Supabase
+  - Authentication
+  - Password Reset
+  - Lovable
+faq:
+  - question: "Why does my Supabase confirmation email link to localhost?"
+    answer: "Your Site URL is still http://localhost:3000. Change it to your live address in Supabase under Authentication, URL Configuration, then send a new email. Emails already sent keep the old link."
+  - question: "Why does the reset link open my home page?"
+    answer: "The address in redirectTo is not on your Redirect URLs list, so Supabase falls back to a default address. Add the exact page to the list."
+  - question: "Why do links say expired when nobody has clicked them?"
+    answer: "Some email security scanners open links to check them, which uses up a one-time link. Send a code instead, or link to a page with a confirm button."
+  - question: "Do I need to change code to fix this?"
+    answer: "Often not. The Site URL, the Redirect URLs list and the email templates are all settings in the Supabase dashboard."
+---
+
+If Supabase sign-in emails open localhost or the wrong page, the cause is usually
+a setting and not your code. Supabase sends people only to addresses you have
+allowed. When the address isn't allowed, it quietly uses a default one.
+
+I ran into this on a Supabase app I built. The sign-in address wasn't on the
+allowed list, so email links in production dropped people on the home page without
+signing them in. Nothing in the app showed an error.
+
+## Which problem do you have?
+
+Send yourself a new email, open the link, and look at the address bar:
+
+| What happens                                     | Go to   |
+| ------------------------------------------------ | ------- |
+| The link opens `localhost:3000`                  | Cause 1 |
+| It opens your home page, not the page you wanted | Cause 2 |
+| It works on the live site, but not on previews   | Cause 3 |
+| It says the link is invalid or expired           | Cause 4 |
+| It fails only on another device or browser       | Cause 5 |
+| No email arrives at all                          | Cause 6 |
+
+Always test with a **new** email. An old one keeps the link it was sent with, so a
+correct fix can look as if it failed.
+
+## Cause 1: Why does the link go to localhost?
+
+Your **Site URL** has not been changed since you started. It is the default address
+for sign-in links, and a new project begins with `http://localhost:3000`.
+
+In Supabase, open **Authentication → URL Configuration** and set Site URL to your
+live address, such as `https://yourapp.com`. Supabase calls this setting
+[critical for email confirmations and password resets](https://supabase.com/docs/guides/auth/redirect-urls).
+
+On Lovable's built-in backend, you don't have this dashboard. Lovable
+[adds your custom domain for you](https://docs.lovable.dev/features/custom-domain).
+
+## Cause 2: Why does the link open the home page?
+
+Your code asks for a specific page, but that page isn't on the **Redirect URLs**
+list. Supabase then ignores your request and uses a fallback: the main page of the
+site that sent the request, if that is allowed, or the Site URL.
+
+Add the exact page to the list, then ask for the same address in your code:
+
+```ts
+const { error } = await supabase.auth.resetPasswordForEmail(email, {
+  redirectTo: 'https://yourapp.com/account/update-password'
+})
+```
+
+These all count as different addresses, and one wrong character is enough:
+
+- `https://yourapp.com` and `https://www.yourapp.com`
+- `http://` and `https://`
+- `/update-password` and `/update-password/`
+
+The option has a different name in each call, which is easy to get wrong when you
+copy code:
+
+- **`emailRedirectTo`**, inside `options`: `signUp` and `signInWithOtp`
+- **`redirectTo`**, inside `options`: `signInWithOAuth`
+- **`redirectTo`**, directly in the second argument: `resetPasswordForEmail`
+
+**Did you edit the email template?** A template that builds its link from
+`{{ .SiteURL }}` ignores `redirectTo`. Supabase explains
+[when to use `{{ .RedirectTo }}` instead](https://supabase.com/docs/guides/auth/redirect-urls).
+
+## Cause 3: Why does it fail only on preview deployments?
+
+Every preview has a new address, so a fixed list never contains it. Use a wildcard
+for previews and local work:
+
+```txt
+http://localhost:3000/**
+https://*-your-team.vercel.app/**
+```
+
+A single `*` stops at a dot or a slash, while `**` matches everything after it. For
+your live site, Supabase recommends the exact address and no wildcard.
+
+The code also has to send the right address for where it is running:
+
+```ts
+export function getSiteUrl() {
+  const url =
+    process.env.NEXT_PUBLIC_SITE_URL ??
+    process.env.NEXT_PUBLIC_VERCEL_URL ??
+    'http://localhost:3000'
+
+  const withProtocol = url.startsWith('http') ? url : `https://${url}`
+  return withProtocol.replace(/\/$/, '')
+}
+```
+
+Set `NEXT_PUBLIC_SITE_URL` for production only. If you set it for previews as well,
+every preview sends people to the live site.
+
+## Cause 4: Why does a new link say it has expired?
+
+Some email systems open links to check them for threats. A sign-in link works once,
+so [the scanner uses it up](https://supabase.com/docs/guides/auth/auth-email-templates)
+before the person clicks. It is common with company email accounts, which is why it
+works for you and fails for your first business customer.
+
+Supabase suggests two fixes:
+
+- **Send a code.** Put `{{ .Token }}` in the template and let people type it in.
+- **Add a click.** Link to a page of your own with a "Confirm" button. Scanners
+  open pages, but they don't usually press buttons.
+
+On the Free plan, projects created since June 2026
+[can't edit templates](https://supabase.com/docs/guides/auth/auth-email-templates)
+until you connect your own email provider, which is Cause 6.
+
+Also check your email provider for **link tracking**, and switch it off for these
+emails. It rewrites the links, and the rewritten ones don't work.
+
+## Cause 5: Why does the link work only in the same browser?
+
+Server-side setups, including Next.js with `@supabase/ssr`, use a flow called PKCE.
+It stores a secret in the browser that asked for the email, so the link
+[must be opened in that same browser](https://supabase.com/docs/guides/auth/sessions/pkce-flow).
+
+People often sign up on a laptop and open the email on a phone. To allow that, send
+a token hash in the template and check it on your server:
+
+```html
+<a href="{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=recovery&next=/account/update-password">
+  Reset password
+</a>
+```
+
+Supabase has the matching
+[`/auth/confirm` route for Next.js](https://supabase.com/docs/guides/auth/passwords).
+Copy the part that checks `next` as well. Without it, someone could write a link
+that signs a person in and then sends them to another website.
+
+## Cause 6: Why does no email arrive?
+
+The built-in email service is for testing. It
+[only sends to members of your project's team](https://supabase.com/docs/guides/auth/auth-smtp),
+and currently allows 2 emails an hour on every plan. Upgrading doesn't change that.
+
+Connect your own email provider under **Authentication → SMTP**. The limit then
+starts at 30 an hour, so raise it before a launch. There is also a 60-second wait
+before the same person can be sent another email.
+
+## How should a password reset work from start to finish?
+
+1. The person enters their email, and you call `resetPasswordForEmail`.
+2. You show the same message whether or not the account exists. Supabase
+   [doesn't tell you](https://supabase.com/docs/guides/auth/passwords), so that
+   strangers can't find out who has an account.
+3. The link signs them in and opens your "new password" page.
+4. That page saves the new password:
+
+```ts
+const { error } = await supabase.auth.updateUser({ password: newPassword })
+```
+
+If step 3 lands on the wrong page, the person is signed in but never asked for a
+new password. They will simply be locked out again next time. That is why "the
+reset link opens the home page" is worth fixing before launch.
+
+## What should you check before launch?
+
+- Site URL is your live address, with `https`
+- Every address your code asks for is on the list, with and without `www` if you
+  use both
+- Sign-up and reset work with an email address outside your team
+- The link works when opened on a different device
+- Your own email provider is connected, and its hourly limit is high enough
+
+This is check 5 of the
+[Lovable app production checklist](/cv/posts/lovable-app-production-checklist/),
+which covers the rest of the launch.
+
+## FAQ
+
+### Why does my Supabase confirmation email link to localhost?
+
+Your Site URL is still `http://localhost:3000`. Change it to your live address in
+Supabase under **Authentication → URL Configuration**, then send a new email.
+Emails already sent keep the old link.
+
+### Why does the reset link open my home page?
+
+The address in `redirectTo` is not on your Redirect URLs list, so Supabase falls
+back to a default address. Add the exact page to the list.
+
+### Why do links say expired when nobody has clicked them?
+
+Some email security scanners open links to check them, which uses up a one-time
+link. Send a code instead, or link to a page with a confirm button.
+
+### Do I need to change code to fix this?
+
+Often not. The Site URL, the Redirect URLs list and the email templates are all
+settings in the Supabase dashboard.

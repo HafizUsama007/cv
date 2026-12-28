@@ -1,0 +1,315 @@
+---
+title: 'Selling Credits with Stripe and Supabase Without Double Credits'
+summary:
+  Stripe can send the same payment event twice. Use one database function to add
+  credits exactly once, even with retries, and to stop balances going negative.
+author: 'Hafiz Syed Usama Bin Qamar'
+publishedAt: '2026-12-28'
+tags:
+  - Stripe
+  - Supabase
+  - Webhooks
+  - Credits
+  - Postgres
+---
+
+If your app sells credits, a repeated Stripe event can give a customer their
+credits twice. Stripe says plainly that an endpoint
+[might receive the same event more than once](https://docs.stripe.com/webhooks).
+The fix is to make the database refuse the second one.
+
+Subscriptions are more forgiving. Saving "this user is on Pro" twice changes
+nothing. Adding 100 credits twice is a real loss. This guide has the tables, the
+function and the webhook for getting it right. The SQL was tested on Postgres.
+
+## How do credits get added twice?
+
+- **Stripe retries.** If your function is slow or fails after saving, Stripe sends
+  the event again, for up to three days in live mode.
+- **Someone presses Resend** in the Stripe dashboard while fixing another problem.
+- **Two different events describe one payment.** Stripe notes that this can happen,
+  and each one has its own event ID.
+- **Your success page adds credits too,** as well as the webhook.
+
+The usual first attempt doesn't survive this:
+
+```ts
+// Don't do this
+const { data } = await db.from('credit_balances').select('balance').single()
+await db.from('credit_balances').update({ balance: data.balance + 100 })
+```
+
+Nothing here remembers that the payment was already handled. And if two requests
+run at once, both read the same balance, so one purchase or one spend is lost.
+
+## What should you use to spot a duplicate?
+
+Use the **Checkout Session ID**, which starts with `cs_`. It stands for the purchase
+itself.
+
+| ID               | Catches a retry | Catches two events for one purchase |
+| ---------------- | --------------- | ----------------------------------- |
+| Event ID, `evt_` | Yes             | No                                  |
+| Session ID, `cs_`| Yes             | Yes                                 |
+
+An event ID is a good choice when each event should be handled once. On a
+credit-based app I built, the event ID has a unique constraint in the database. For
+new work I would use the session ID, because "one purchase, one grant" is the rule
+you actually care about. Save the event ID as well, since it helps when you
+investigate a complaint.
+
+## Step 1: Create the tables
+
+One table holds the balance. The other is a permanent record of every grant.
+
+```sql
+create table public.credit_balances (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  balance integer not null default 0 check (balance >= 0)
+);
+
+create table public.credit_grants (
+  checkout_session_id text primary key,
+  stripe_event_id text not null,
+  user_id uuid not null references auth.users (id) on delete cascade,
+  credits integer not null check (credits > 0),
+  created_at timestamptz not null default now()
+);
+
+alter table public.credit_balances enable row level security;
+alter table public.credit_grants enable row level security;
+
+revoke all on public.credit_balances, public.credit_grants
+  from anon, authenticated;
+grant select on public.credit_balances to authenticated;
+grant select, insert, update on public.credit_balances, public.credit_grants
+  to service_role;
+
+create policy "Users read own balance"
+on public.credit_balances for select
+to authenticated
+using ((select auth.uid()) = user_id);
+```
+
+The primary key on `checkout_session_id` does the important work: the database
+cannot store the same purchase twice. Users can see their balance and can't change
+it.
+
+## Step 2: Add credits in one function
+
+```sql
+create function public.grant_credits(
+  p_session_id text,
+  p_event_id text,
+  p_user_id uuid,
+  p_credits integer
+) returns boolean
+language plpgsql
+set search_path = ''
+as $$
+begin
+  insert into public.credit_grants
+    (checkout_session_id, stripe_event_id, user_id, credits)
+  values (p_session_id, p_event_id, p_user_id, p_credits)
+  on conflict (checkout_session_id) do nothing;
+
+  if not found then
+    return false; -- already granted
+  end if;
+
+  insert into public.credit_balances as b (user_id, balance)
+  values (p_user_id, p_credits)
+  on conflict (user_id) do update
+    set balance = b.balance + excluded.balance;
+
+  return true;
+end;
+$$;
+
+revoke execute on function public.grant_credits(text, text, uuid, integer)
+  from public, anon, authenticated;
+grant execute on function public.grant_credits(text, text, uuid, integer)
+  to service_role;
+```
+
+**Why a function, and not two calls from your code?** Because both writes must
+succeed or fail together. If you save the purchase first and the balance update
+fails, the retry finds the purchase, thinks the work is done, and skips it. The
+customer has paid and gets nothing.
+
+A function runs as one unit. In testing, the second step was made to fail on
+purpose. The purchase record disappeared with it, and the retry then worked.
+
+**Don't skip the `revoke` lines.** Postgres lets everyone run a new function by
+default, and Supabase makes functions in `public` callable from the browser. Without
+those lines, a signed-in user could try to grant credits to themselves.
+
+## Step 3: Create the checkout
+
+Put the user and the number of credits on the session, from your server:
+
+```ts
+const PACKS = {
+  small: { priceId: 'price_123', credits: 100 },
+  large: { priceId: 'price_456', credits: 500 }
+}
+
+const pack = PACKS[packName] // packName comes from the browser
+
+const session = await stripe.checkout.sessions.create({
+  mode: 'payment',
+  line_items: [{ price: pack.priceId, quantity: 1 }],
+  metadata: { user_id: user.id, credits: String(pack.credits) },
+  success_url: `${siteUrl}/credits?done=1`,
+  cancel_url: `${siteUrl}/credits`
+})
+```
+
+The browser sends only the pack's name. If it sent the number of credits, someone
+could pay for 100 and ask for 100,000. Take `user.id` from the signed-in session,
+and return an error if the pack name isn't one you sell.
+
+## Step 4: Handle the webhook
+
+```ts
+import Stripe from 'npm:stripe@^22'
+import { withSupabase } from 'npm:@supabase/server@^1'
+
+const stripe = new Stripe(Deno.env.get('STRIPE_SECRET_KEY')!)
+const cryptoProvider = Stripe.createSubtleCryptoProvider()
+
+const CREDIT_EVENTS = [
+  'checkout.session.completed',
+  'checkout.session.async_payment_succeeded'
+]
+
+export default {
+  fetch: withSupabase({ auth: 'none' }, async (req, ctx) => {
+    let event
+    try {
+      event = await stripe.webhooks.constructEventAsync(
+        await req.text(),
+        req.headers.get('stripe-signature') ?? '',
+        Deno.env.get('STRIPE_WEBHOOK_SECRET')!,
+        undefined,
+        cryptoProvider
+      )
+    } catch {
+      return new Response('Bad signature', { status: 400 })
+    }
+
+    if (!CREDIT_EVENTS.includes(event.type)) {
+      return Response.json({ ignored: event.type })
+    }
+
+    const session = event.data.object as Stripe.Checkout.Session
+
+    // Some payment methods confirm later. Wait for the second event.
+    if (session.payment_status === 'unpaid') {
+      return Response.json({ waiting: session.id })
+    }
+
+    const { user_id, credits } = session.metadata ?? {}
+
+    // Checkouts that don't sell credits.
+    if (!credits) return Response.json({ ignored: session.id })
+
+    const { data: granted, error } = await ctx.supabaseAdmin.rpc(
+      'grant_credits',
+      {
+        p_session_id: session.id,
+        p_event_id: event.id,
+        p_user_id: user_id,
+        p_credits: Number(credits)
+      }
+    )
+
+    if (error) {
+      console.error(`Failed on ${event.id}`, error)
+      return new Response('Webhook failed', { status: 500 })
+    }
+
+    return Response.json({ granted })
+  })
+}
+```
+
+Two parts are often missing from examples:
+
+- **The `unpaid` check.** Bank transfers and some other methods
+  [finish checkout before the money arrives](https://docs.stripe.com/checkout/fulfillment).
+  Without this check you give credits away for payments that may fail.
+- **A duplicate returns 200, and a failure returns 500.** "Already done" is a
+  success, so Stripe should stop. A real failure should make Stripe try again.
+
+If Stripe shows a 400 or 401 for this function, see
+[why a Stripe webhook doesn't update Supabase](/cv/posts/stripe-webhook-not-updating-supabase/).
+
+## Step 5: How do you spend credits safely?
+
+Check the balance and take the credits in one statement:
+
+```sql
+create function public.spend_credits(p_user_id uuid, p_cost integer)
+returns boolean
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if p_cost <= 0 then
+    raise exception 'cost must be positive';
+  end if;
+
+  update public.credit_balances
+  set balance = balance - p_cost
+  where user_id = p_user_id and balance >= p_cost;
+
+  return found;
+end;
+$$;
+
+revoke execute on function public.spend_credits(uuid, integer)
+  from public, anon, authenticated;
+grant execute on function public.spend_credits(uuid, integer)
+  to service_role;
+```
+
+It returns `false` when there isn't enough. The cost check stops a negative number
+from **adding** credits.
+
+Take credits before the expensive work, such as an AI request, and give them back if
+it fails. The other way round, someone with one credit left can start twenty
+requests at once.
+
+## What did the tests show?
+
+| Test                                              | Result                                |
+| ------------------------------------------------- | ------------------------------------- |
+| First event, 100 credits                          | Balance 100                           |
+| Same event again                                  | Ignored, balance 100                  |
+| Different event, same purchase                    | Ignored, balance 100                  |
+| A second purchase                                 | Balance 200                           |
+| Balance update fails halfway                      | No purchase record left, retry worked |
+| Spend 100 with a balance of 50                    | Refused, balance 50                   |
+| Signed-in user calls `grant_credits`              | Permission denied                     |
+
+These ran one after another, not at the same moment. For requests that arrive
+together, the protection is the primary key: Postgres makes the second insert wait,
+then treats it as a duplicate.
+
+## What about refunds?
+
+Decide the rule before the first refund, because the credits may already be spent.
+The simplest policy is to refund only unused credits, and to do it by hand while
+numbers are small. If you automate it, listen for `charge.refunded` and record each
+refund in its own table, using the same "one row per refund" idea.
+
+## What should you check before you sell credits?
+
+- Press **Resend** on a completed event in Stripe. The balance should not move
+- Buy two packs in a row. Both should count
+- Try to change your own balance from the browser. It should fail
+- Compare the sum of `credits` in `credit_grants` with your Stripe payments once a
+  week
+
+The last one takes five minutes, and it finds problems before your customers do.
