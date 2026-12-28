@@ -1,0 +1,349 @@
+---
+title: 'Stripe Webhook Not Updating Supabase? 6 Causes and Fixes'
+summary:
+  Stripe took the payment but your app still shows the free plan? Find which of
+  6 causes you have, fix it with tested code, and check it before launch.
+author: 'Hafiz Syed Usama Bin Qamar'
+publishedAt: '2026-12-28'
+tags:
+  - Stripe
+  - Supabase
+  - Lovable
+  - Webhooks
+  - RLS
+faq:
+  - question: "How do I fix a customer who already paid?"
+    answer: "Fix the cause first, then resend the failed event from Event deliveries in Stripe. The Resend button works for up to 15 days after the event, even if your app replied 200 the first time."
+  - question: "Can I just upgrade the user on the success page?"
+    answer: "Not on its own. Stripe says you can't rely on the success page, because a customer can pay and lose their connection before it loads."
+  - question: "Does Lovable set up Stripe webhooks automatically?"
+    answer: "With built-in payments, yes. With your own Stripe account, no: you ask Lovable to write the function, then add the endpoint and signing secret in Stripe yourself."
+  - question: "Is it safe to turn off JWT verification for a webhook?"
+    answer: "Yes, for that one function, as long as it verifies Stripe's signature before doing anything else."
+---
+
+If your Stripe webhook is not updating Supabase, the payment itself is usually
+fine. The message Stripe sends afterwards is being blocked, rejected, or
+accepted by code that then fails quietly. Open the webhook's delivery list in
+Stripe: the status code next to the event tells you which one you have.
+
+This guide is for founders with a Lovable or Supabase app close to launch. You
+can do the diagnosis without writing code. The fixes include code you can hand
+to a developer or paste into Lovable.
+
+## Why is my Stripe webhook not updating Supabase?
+
+A webhook is a message Stripe sends to your app when something happens, such as
+a subscription starting. Your app has to receive it, check it is genuine, work
+out which user it belongs to, and save the new plan. A break at any step looks
+the same to your customer: they paid, and nothing changed.
+
+In Stripe, open your webhook endpoint, then **Event deliveries**, and match what
+you see:
+
+<table>
+  <thead>
+    <tr>
+      <th>What Stripe shows</th>
+      <th>Likely cause</th>
+      <th>Go to</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>No endpoint, or no events</td>
+      <td>The webhook was never set up, or only in test mode</td>
+      <td>Cause 1</td>
+    </tr>
+    <tr>
+      <td>401</td>
+      <td>Supabase blocked Stripe before your code ran</td>
+      <td>Cause 2</td>
+    </tr>
+    <tr>
+      <td>400</td>
+      <td>The signature check failed</td>
+      <td>Cause 3</td>
+    </tr>
+    <tr>
+      <td>200, but the plan is unchanged</td>
+      <td>Your code failed and hid the error, or found no matching user</td>
+      <td>Causes 4 and 5</td>
+    </tr>
+    <tr>
+      <td>500</td>
+      <td>Your code or the database write failed</td>
+      <td>Cause 6, then your function logs</td>
+    </tr>
+  </tbody>
+</table>
+
+## Cause 1: Does your Lovable app have a webhook at all?
+
+It may not. Lovable has two ways to take Stripe payments, and they behave
+differently:
+
+- **Built-in payments.** Lovable registers the webhook endpoints for you. Its
+  docs warn that if you delete your app's endpoint,
+  [purchases still succeed but subscriptions never activate](https://docs.lovable.dev/features/payments.md).
+- **Your own Stripe account.** By default there is
+  [no webhook](https://docs.lovable.dev/integrations/stripe.md). Your app asks
+  Stripe directly whether the user has a subscription, and matches them by email
+  address.
+
+So with your own Stripe account, a customer who pays with a different email from
+the one they log in with will not be recognised. No webhook has failed, because
+there isn't one.
+
+Going live is the other common gap. With your own account, Lovable's docs say
+price IDs differ between test and live mode, and that you manage endpoints and
+signing secrets yourself. Check that a live endpoint exists.
+
+## Cause 2: Why does Stripe get a 401 from Supabase?
+
+Supabase Edge Functions expect a logged-in user by default. Stripe is not a
+user, so Supabase
+[returns a 401 and your code never runs](https://supabase.com/docs/guides/functions/auth-headers).
+
+Turn that check off for the webhook function only, in `supabase/config.toml`:
+
+```toml
+[functions.stripe-webhook]
+verify_jwt = false
+```
+
+This is safe only if the function checks Stripe's signature itself, which is the
+next step. Leave the setting on for functions your users call.
+
+## Cause 3: Why does signature verification fail with a 400?
+
+Stripe signs every message so you can tell real ones from fakes. Three mistakes
+break the check:
+
+- **Wrong secret.** Each endpoint has its own signing secret, starting with
+  `whsec_`. A test secret will not work for live events.
+- **Changed body.** Stripe
+  [needs the raw request body](https://docs.stripe.com/webhooks). Code that
+  reads it as JSON first will fail.
+- **Wrong function.** On Supabase, `constructEvent()` throws an error. You need
+  [`constructEventAsync()`](https://supabase.com/docs/guides/functions/auth).
+
+I have seen the third one in a real Lovable app. The generated webhook used
+`constructEvent()`, so it could not verify any event. The fix was one line.
+
+## Cause 4: Why does Stripe show 200 when nothing changed?
+
+A 200 means your function answered. It does not mean your database was updated.
+
+In that same app, fixing the signature exposed a second problem. The code looked
+up the user with a function that does not exist in the Supabase library. The
+error was caught, written to a log, and the webhook still replied 200. As far as
+Stripe knew, everything had worked.
+
+That matters because Stripe
+[retries failed live events for up to three days](https://docs.stripe.com/webhooks).
+If your code hides the failure, you lose those retries.
+
+An outdated field can cause the same silent failure. In 2025 Stripe
+[moved `current_period_end`](https://docs.stripe.com/changelog/basil/2025-03-31/deprecate-subscription-current-period-start-and-end)
+from the subscription to the items inside it. Older code that still reads it
+from the subscription can crash on the date.
+
+**The rule:** if the plan was not saved, return a 500.
+
+## Cause 5: Is the webhook matching the right user?
+
+Matching on email is fragile. People pay with a work address, use Apple's hidden
+email, or change their address later.
+
+Attach your own user ID when you create the checkout instead. Stripe
+[copies it to the subscription](https://docs.stripe.com/metadata), so every later
+event can be traced back to the right person:
+
+```ts
+const session = await stripe.checkout.sessions.create({
+  mode: 'subscription',
+  line_items: [{ price: priceId, quantity: 1 }],
+  customer_email: user.email,
+  subscription_data: { metadata: { user_id: user.id } },
+  success_url: `${siteUrl}/welcome`,
+  cancel_url: `${siteUrl}/pricing`
+})
+```
+
+Take `user.id` from the logged-in session on the server, never from a value the
+browser sends.
+
+## Cause 6: Is Supabase blocking the write, or allowing too much?
+
+Row Level Security (RLS) is the set of database rules that decides who can read
+or change each row. It can go wrong in two directions.
+
+**Too strict.** If the webhook writes with the public key, RLS should block it.
+Webhooks need the [secret key](https://supabase.com/docs/guides/api/api-keys),
+which must stay on the server. The table also needs
+[explicit grants](https://supabase.com/docs/guides/api/securing-your-api),
+because Supabase is ending automatic access for new tables.
+
+**Too loose.** This one costs you money. In the app above, a policy let users
+update "their own" subscription row. It sounds reasonable, but that row holds the
+paid flag. I rebuilt the policy in a test database, and a free user could switch
+themselves to the paid plan without paying.
+
+Run this in the Supabase SQL Editor to list every rule that lets app users write
+data:
+
+```sql
+select tablename, policyname, cmd, roles, qual
+from pg_policies
+where schemaname = 'public'
+  and cmd in ('INSERT', 'UPDATE', 'DELETE', 'ALL')
+  and roles && array['public', 'anon', 'authenticated']::name[]
+order by tablename;
+```
+
+Your subscription, credit and plan tables should not appear, unless `qual` is
+`false`, which blocks everyone. Here is a table that users can read but only your
+server can change:
+
+```sql
+create table public.subscriptions (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  stripe_customer_id text not null,
+  stripe_subscription_id text not null unique,
+  status text not null,
+  price_id text,
+  current_period_end timestamptz,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.subscriptions enable row level security;
+
+revoke all on public.subscriptions from anon, authenticated;
+grant select on public.subscriptions to authenticated;
+grant select, insert, update on public.subscriptions to service_role;
+
+create policy "Users read own subscription"
+on public.subscriptions for select
+to authenticated
+using ((select auth.uid()) = user_id);
+```
+
+## What does a working Stripe webhook for Supabase look like?
+
+This Edge Function covers causes 3 to 6. It assumes one subscription per user and
+the table above.
+
+```ts
+import Stripe from 'npm:stripe@^22'
+import { withSupabase } from 'npm:@supabase/server@^1'
+
+const stripe = new Stripe(Deno.env.get('STRIPE_SECRET_KEY')!)
+const cryptoProvider = Stripe.createSubtleCryptoProvider()
+
+export default {
+  fetch: withSupabase({ auth: 'none' }, async (req, ctx) => {
+    // 1. Prove the request came from Stripe, using the raw body.
+    let event
+    try {
+      event = await stripe.webhooks.constructEventAsync(
+        await req.text(),
+        req.headers.get('stripe-signature') ?? '',
+        Deno.env.get('STRIPE_WEBHOOK_SECRET')!,
+        undefined,
+        cryptoProvider
+      )
+    } catch (err) {
+      console.error('Bad signature', err)
+      return new Response('Bad signature', { status: 400 })
+    }
+
+    if (!event.type.startsWith('customer.subscription.')) {
+      return Response.json({ ignored: event.type })
+    }
+
+    try {
+      // 2. Ask Stripe for the current state. Events can arrive out of order.
+      const { id } = event.data.object as { id: string }
+      const sub = await stripe.subscriptions.retrieve(id)
+
+      // 3. Match on the user ID saved at checkout, not on email.
+      const userId = sub.metadata.user_id
+      if (!userId) throw new Error(`No user_id on ${sub.id}`)
+
+      const item = sub.items.data[0]
+      const { error } = await ctx.supabaseAdmin.from('subscriptions').upsert({
+        user_id: userId,
+        stripe_customer_id: String(sub.customer),
+        stripe_subscription_id: sub.id,
+        status: sub.status,
+        price_id: item.price.id,
+        current_period_end: new Date(item.current_period_end * 1000).toISOString(),
+        updated_at: new Date().toISOString()
+      })
+      if (error) throw error
+    } catch (err) {
+      // 4. Fail loudly. A 500 tells Stripe to try again.
+      console.error(`Failed on ${event.id}`, err)
+      return new Response('Webhook failed', { status: 500 })
+    }
+
+    return Response.json({ received: true })
+  })
+}
+```
+
+In Stripe, subscribe the endpoint to `customer.subscription.created`,
+`customer.subscription.updated` and `customer.subscription.deleted`. In your app,
+unlock paid features when `status` is `active` or `trialing`.
+
+Stripe [can send an event twice, or out of order](https://docs.stripe.com/webhooks).
+That is harmless here, because the function saves the latest state each time. It
+is not harmless if you **add** something, such as credits. On a credit-based app
+I built, the Stripe event ID has a unique constraint in the database, so a repeat
+delivery adds nothing.
+
+**Already have subscribers?** Add `user_id` to their existing subscriptions in
+Stripe before you switch, or their events will fail with a 500.
+
+## What should I check before launch?
+
+- A live webhook endpoint exists, with its own signing secret
+- One real purchase upgrades the account
+- Paying with a different email still upgrades the right user
+- Cancelling removes access when it should
+- Resending an event from Stripe does not add credits twice
+- The policy query shows no user writes on billing tables
+- Someone is alerted when a delivery fails
+
+## FAQ
+
+### How do I fix a customer who already paid?
+
+Fix the cause first, then resend the failed event from **Event deliveries** in
+Stripe. The **Resend** button works for
+[up to 15 days](https://docs.stripe.com/webhooks) after the event, even if your
+app replied 200 the first time.
+
+### Can I just upgrade the user on the success page?
+
+Not on its own. Stripe says
+[you can't rely on the success page](https://docs.stripe.com/checkout/fulfillment),
+because a customer can pay and lose their connection before it loads.
+
+### Does Lovable set up Stripe webhooks automatically?
+
+With built-in payments, yes. With your own Stripe account, no: you ask Lovable to
+write the function, then add the endpoint and signing secret in Stripe yourself.
+
+### Is it safe to turn off JWT verification for a webhook?
+
+Yes, for that one function, as long as it verifies Stripe's signature before
+doing anything else.
+
+## Still stuck?
+
+Note the status code Stripe shows and the matching line in your function logs.
+Those two details usually narrow it to one cause. If you would like a second pair
+of eyes before launch, [send them to me](/cv/contact/) and I'll tell you where I
+would look first.

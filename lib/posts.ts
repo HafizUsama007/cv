@@ -16,6 +16,7 @@ export type PostMetadata = {
   author?: string
   publishedAt?: string
   tags?: string[]
+  faq?: { question: string; answer: string }[]
   slug: string
 }
 

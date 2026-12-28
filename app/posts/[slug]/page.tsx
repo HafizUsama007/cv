@@ -67,7 +67,7 @@ export default async function Post({ params }: { params: { slug: string } }) {
   }
 
   const { metadata, content } = post
-  const { title, summary, image, author, publishedAt, tags } = metadata
+  const { title, summary, image, author, publishedAt, tags, faq } = metadata
   const url = absoluteUrl(`/posts/${slug}`)
 
   return (
@@ -95,7 +95,20 @@ export default async function Post({ params }: { params: { slug: string } }) {
               { '@type': 'ListItem', position: 2, name: 'Posts', item: absoluteUrl('/posts') },
               { '@type': 'ListItem', position: 3, name: title, item: url }
             ]
-          }
+          },
+          ...(faq?.length
+            ? [
+                {
+                  '@context': 'https://schema.org',
+                  '@type': 'FAQPage',
+                  mainEntity: faq.map(({ question, answer }) => ({
+                    '@type': 'Question',
+                    name: question,
+                    acceptedAnswer: { '@type': 'Answer', text: answer }
+                  }))
+                }
+              ]
+            : [])
         ]}
       />
       <div className='container max-w-3xl'>
