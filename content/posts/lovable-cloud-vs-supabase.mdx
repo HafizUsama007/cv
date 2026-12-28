@@ -105,14 +105,12 @@ the demo" and "it's secure" are different claims. Check every table:
 
 ```sql
 -- find any table missing RLS in the public schema
-select tablename
-from pg_tables
-where schemaname = 'public'
-and tablename not in (
-  select tablename from pg_tables t
-  join pg_class c on c.relname = t.tablename
-  where c.relrowsecurity = true
-);
+select c.relname as table_name
+from pg_class c
+join pg_namespace n on n.oid = c.relnamespace
+where n.nspname = 'public'
+  and c.relkind in ('r', 'p')
+  and not c.relrowsecurity;
 ```
 
 Whichever backend you use, this is your responsibility, not the tool's.

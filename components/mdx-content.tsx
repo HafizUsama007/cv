@@ -1,6 +1,7 @@
 import { JSX } from 'react'
 import { highlight } from 'sugar-high'
 import { MDXRemote, MDXRemoteProps } from 'next-mdx-remote/rsc'
+import remarkGfm from 'remark-gfm'
 
 import Counter from '@/components/counter'
 
@@ -20,6 +21,17 @@ export default function MDXContent(
   return (
     <MDXRemote
       {...props}
+      options={{
+        ...props.options,
+        mdxOptions: {
+          ...props.options?.mdxOptions,
+          // Tables, task lists and autolinks. Single tildes stay literal (~$35).
+          remarkPlugins: [
+            [remarkGfm, { singleTilde: false }],
+            ...(props.options?.mdxOptions?.remarkPlugins ?? [])
+          ]
+        }
+      }}
       components={{ ...components, ...(props.components || {}) }}
     />
   )
