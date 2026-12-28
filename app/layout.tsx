@@ -1,5 +1,5 @@
 import type { Metadata } from 'next'
-import { Plus_Jakarta_Sans, Fraunces } from 'next/font/google'
+import localFont from 'next/font/local'
 
 import { cn } from '@/lib/utils'
 import { siteConfig, absoluteUrl } from '@/lib/site'
@@ -10,16 +10,18 @@ import Header from '@/components/header'
 import Footer from '@/components/footer'
 import { JsonLd } from '@/components/json-ld'
 
-const plusJakartaSans = Plus_Jakarta_Sans({
-  weight: ['300', '400', '500', '600', '700', '800'],
-  subsets: ['latin'],
+// Self-hosted so builds never depend on Google Fonts responding.
+const plusJakartaSans = localFont({
+  src: './fonts/plus-jakarta-sans-latin.woff2',
+  weight: '300 800',
   display: 'swap',
   variable: '--font-sans'
 })
-const fraunces = Fraunces({
-  weight: ['400', '500', '600', '700'],
-  subsets: ['latin'],
+const fraunces = localFont({
+  src: './fonts/fraunces-latin.woff2',
+  weight: '400 700',
   display: 'swap',
+  adjustFontFallback: 'Times New Roman',
   variable: '--font-serif'
 })
 
