@@ -1,120 +1,359 @@
 ---
-title: Adding Custom Domains to Multi-Tenant Next.js Apps
+title: 'Custom Domains for a Multi-Tenant Next.js App on Vercel'
 summary:
-  Learn how to implement custom domain support for your multi-tenant application
-  using Vercel's API and Next.js, enhancing branding and user experience.
-image: /cv/images/posts/custom-domains-multi-tenant.webp
+  Let customers use their own domain with your Next.js app. Code to add a
+  domain, show the right DNS records, check ownership and remove it safely.
 author: 'Hafiz Syed Usama Bin Qamar'
 publishedAt: '2025-04-28'
+updatedAt: '2026-12-29'
+tags:
+  - Multi-Tenant
+  - Custom Domains
+  - Next.js
+  - Vercel
+  - DNS
 ---
 
-Custom domains give your multi-tenant app a professional edge, allowing tenants
-to use their own domains (e.g., customacmesite.com) instead of a subdomain
-(e.g., tenant1.acme.com). With Vercel's powerful platform and Next.js, adding
-and managing custom domains is straightforward. In this guide, we'll walk
-through the process of programmatically adding custom domains, verifying
-ownership, and handling redirects.
+Your customer has a site at `acme.yourapp.com` and wants it at
+`customacmesite.com`. Adding the domain to Vercel is one API call. The rest of
+the work is showing the customer the right DNS records, knowing when they are
+done, and making sure nobody connects a domain that isn't theirs.
 
-## Why Offer Custom Domains?
+> **Correction, December 2026:** an earlier version of this post told you to
+> show customers a TXT record, but left out the A or CNAME record that points
+> the domain at your app. Most customers need only the second one. This version
+> fixes that.
 
-Custom domains enhance branding and trust. For example:
+## What does the customer have to do?
 
-- A SaaS platform like Zapier lets clients use their own domains for a polished
-  look.
-- E-commerce builders like Super allow stores to operate under unique domains.
-- Documentation platforms like Mintlify enable clients to brand their docs.
+They add one or two records where their DNS is managed. Which ones depends on
+the domain:
 
-Vercel simplifies this by automatically issuing SSL certificates and managing
-DNS routing, ensuring a seamless experience for your tenants.
+| Situation                                               | Record  | Name                   |
+| ------------------------------------------------------- | ------- | ---------------------- |
+| Main domain, `customacmesite.com`                       | `A`     | `@`                    |
+| Subdomain, `www` or `shop`                              | `CNAME` | `www` or `shop`        |
+| Domain already in use on another Vercel account or team | `TXT`   | `_vercel`, as an extra |
 
-## Step-by-Step: Adding a Custom Domain
+Don't write the values into your help page.
+[They can differ between projects](https://vercel.com/docs/domains/troubleshooting#records-for-an-apex-domain-and-www),
+so read them from the API each time.
 
-Here's how to add a custom domain to your multi-tenant Next.js app using
-Vercel's TypeScript SDK:
+## How do you clean up what the customer types?
 
-### 1. Initialize the Vercel SDK:
+People paste `https://CustomAcmeSite.com/pricing` into a domain field. Turn it
+into a plain host name first, and refuse your own domain:
 
-Set up the SDK with your Vercel API token, stored securely in an environment
-variable.
+```ts
+// lib/normalize-domain.ts
+export function normalizeDomain(input: string, rootDomain: string) {
+  const text = input.trim()
+  if (/[\s@]/.test(text)) return null
 
-### 2. Add the Domain Programmatically:
-
-Use the `projectsAddProjectDomain` function to associate the tenant's domain
-with your Vercel project. For example:
-
-```typescript
-import { VercelCore as Vercel } from '@vercel/sdk/core.js'
-import { projectsAddProjectDomain } from '@vercel/sdk/funcs/projectsAddProjectDomain.js'
-
-const vercel = new Vercel({
-  bearerToken: process.env.VERCEL_TOKEN
-})
-
-await projectsAddProjectDomain(vercel, {
-  idOrName: 'my-multi-tenant-app',
-  teamId: 'team_1234',
-  requestBody: {
-    name: 'customacmesite.com'
+  let host: string
+  try {
+    host = new URL(`https://${text.replace(/^https?:\/\//i, '')}`).hostname
+  } catch {
+    return null
   }
-})
-```
 
-This adds customacmesite.com to your project, and Vercel begins the SSL
-certificate process.
+  const looksReal =
+    /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]$/
+  if (!looksReal.test(host)) return null
 
-### 3. Verify Domain Ownership:
-
-To ensure the tenant owns the domain, check its verification status and prompt
-them to add a TXT record if needed:
-
-```typescript
-import { VercelCore as Vercel } from '@vercel/sdk/core.js'
-import { projectsGetProjectDomain } from '@vercel/sdk/funcs/projectsGetProjectDomain.js'
-import { projectsVerifyProjectDomain } from '@vercel/sdk/funcs/projectsVerifyProjectDomain.js'
-
-const vercel = new Vercel({
-  bearerToken: process.env.VERCEL_TOKEN
-})
-
-const domain = 'customacmesite.com'
-
-const [domainResponse, verifyResponse] = await Promise.all([
-  projectsGetProjectDomain(vercel, {
-    idOrName: 'my-multi-tenant-app',
-    teamId: 'team_1234',
-    domain
-  }),
-  projectsVerifyProjectDomain(vercel, {
-    idOrName: 'my-multi-tenant-app',
-    teamId: 'team_1234',
-    domain
-  })
-])
-
-const { value: result } = verifyResponse
-
-if (!result?.verified) {
-  console.log(`Domain verification required for ${domain}.`)
-  // Prompt tenant to add TXT record
+  // Nobody gets to claim your own domain or a subdomain of it.
+  if (host === rootDomain || host.endsWith(`.${rootDomain}`)) return null
+  return host
 }
 ```
 
-### 4. Handle Redirects:
+It returns `customacmesite.com` for the example above, and `null` for an email
+address, an IP address, `*.acme.com` or `evil.yourapp.com`.
 
-To avoid duplicate content, redirect www.customacmesite.com to
-customacmesite.com (or vice versa). Add both domains to your project and
-configure the redirect in Vercel's dashboard or via the API.
+## Where do you store the domain?
 
-## Troubleshooting Tips
+Save the claim in your own database before you call Vercel:
 
-- **Verification Issues**: If SSL certificates aren't issued, double-check that
-  the tenant has added the correct TXT record or switched to Vercel's
-  nameservers.
-- **DNS Delays**: Domain changes can take up to 48 hours to propagate. Monitor
-  with WhatsMyDNS.
-- **SEO Concerns**: Use canonical URLs to indicate the primary domain and
-  prevent search engine penalties.
+```sql
+create table public.tenant_domains (
+  domain text primary key check (domain = lower(domain)),
+  tenant_id uuid not null references public.tenants (id) on delete restrict,
+  status text not null default 'pending' check (status in ('pending', 'live')),
+  proof_token text not null default gen_random_uuid(),
+  created_at timestamptz not null default now()
+);
 
-By offering custom domains, you empower your tenants to create branded
-experiences while keeping your infrastructure simple. Start building with Vercel
-and Next.js today!
+alter table public.tenant_domains enable row level security;
+```
+
+- **The primary key** means two customers can't claim the same domain.
+- **`on delete restrict`** stops you from deleting a customer while their domain
+  is still connected.
+- **No policy** means app users can't read the table. Only your server can, with
+  its secret key.
+
+Delete claims that are still `pending` after a week or so, and remove them from
+Vercel too. Otherwise, someone can block a domain by typing it in and never
+setting it up.
+
+If you use the schema from
+[the multi-tenant guide](/cv/posts/multi-tenant-apps/), this table replaces its
+`custom_domain` column. Look tenants up by domain here, and only when the status
+is `live`.
+
+## How do you add a domain and show the DNS records?
+
+Install `@vercel/sdk`, then put your token, project ID and team ID in
+environment variables. The token can change your Vercel account, so keep this
+file on the server.
+
+```ts
+// lib/domains.ts
+import { VercelCore } from '@vercel/sdk/core.js'
+import { domainsGetDomainConfig } from '@vercel/sdk/funcs/domainsGetDomainConfig.js'
+import { projectsAddProjectDomain } from '@vercel/sdk/funcs/projectsAddProjectDomain.js'
+import { projectsGetProjectDomain } from '@vercel/sdk/funcs/projectsGetProjectDomain.js'
+import { projectsRemoveProjectDomain } from '@vercel/sdk/funcs/projectsRemoveProjectDomain.js'
+import { projectsVerifyProjectDomain } from '@vercel/sdk/funcs/projectsVerifyProjectDomain.js'
+
+const vercel = new VercelCore({ bearerToken: process.env.VERCEL_TOKEN })
+const project = {
+  idOrName: process.env.VERCEL_PROJECT_ID!,
+  teamId: process.env.VERCEL_TEAM_ID
+}
+
+async function addOne(name: string, redirect?: string) {
+  const added = await projectsAddProjectDomain(vercel, {
+    ...project,
+    requestBody: redirect
+      ? { name, redirect, redirectStatusCode: 308 }
+      : { name }
+  })
+  if (added.ok) return added.value
+
+  // Already on this project, for example after a retry. Use what is there.
+  const existing = await projectsGetProjectDomain(vercel, {
+    ...project,
+    domain: name
+  })
+  if (existing.ok) return existing.value
+  throw added.error
+}
+
+// Returns every host name the customer has to set up.
+export async function connectDomain(domain: string) {
+  const main = await addOne(domain)
+  if (main.name !== main.apexName) return [domain]
+
+  await addOne(`www.${domain}`, domain)
+  return [domain, `www.${domain}`]
+}
+
+type DnsRecord = { type: string; name: string; value: string }
+
+export async function checkDomain(domain: string) {
+  const found = await projectsGetProjectDomain(vercel, { ...project, domain })
+  if (!found.ok) throw found.error
+
+  const { apexName, verification = [] } = found.value
+  let verified = found.value.verified
+  if (!verified) {
+    const attempt = await projectsVerifyProjectDomain(vercel, {
+      ...project,
+      domain
+    })
+    verified = attempt.ok && attempt.value.verified
+  }
+
+  const config = await domainsGetDomainConfig(vercel, {
+    domain,
+    teamId: project.teamId
+  })
+  if (!config.ok) throw config.error
+  const { misconfigured, recommendedIPv4, recommendedCNAME } = config.value
+
+  // Collect only the records that are still missing.
+  const records: DnsRecord[] = []
+  if (!verified) {
+    for (const item of verification) {
+      records.push({ type: item.type, name: item.domain, value: item.value })
+    }
+  }
+  if (misconfigured) {
+    const ip = recommendedIPv4.find(entry => entry.rank === 1)?.value[0]
+    const cname = recommendedCNAME.find(entry => entry.rank === 1)?.value
+    if (domain === apexName && ip) {
+      records.push({ type: 'A', name: domain, value: ip })
+    } else if (cname) {
+      records.push({ type: 'CNAME', name: domain, value: cname })
+    }
+  }
+
+  return { ready: verified && !misconfigured, records }
+}
+
+export async function disconnectDomain(domain: string) {
+  const removed = await projectsRemoveProjectDomain(vercel, {
+    ...project,
+    domain,
+    requestBody: { removeRedirects: true }
+  })
+  if (!removed.ok) throw removed.error
+}
+```
+
+`connectDomain` also adds the `www` version and redirects it to the main one, so
+both addresses work. Call `checkDomain` for each host name it returns, and show
+the customer whatever is in `records`.
+
+I tested this with version 1.28 of the SDK against a mock of Vercel's API, built
+from the responses in their docs:
+
+| Case                                    | `ready` | `records`     |
+| --------------------------------------- | ------- | ------------- |
+| New main domain                         | `false` | `A`           |
+| Its `www` version, or another subdomain | `false` | `CNAME`       |
+| DNS set up correctly                    | `true`  | none          |
+| Used on another Vercel account          | `false` | `TXT` and `A` |
+| Same account, DNS done but TXT missing  | `false` | `TXT`         |
+
+A mock can't show you real DNS delays, so try it with a spare domain of your own
+before a customer does.
+
+## When is the domain live?
+
+When `ready` is `true` for the main domain. Vercel can then issue the HTTPS
+certificate by itself, so allow a short wait before you tell the customer it
+works.
+
+Give them a **Check again** button, and run a background job that checks less
+often as time passes. Vercel
+[limits these calls for each team](https://vercel.com/docs/multi-tenant/limits#rate-limits):
+
+| Call            | Limit per hour |
+| --------------- | -------------- |
+| Add a domain    | 100            |
+| Verify a domain | 50             |
+| Remove a domain | 100            |
+
+A main domain and its `www` count as two. The code above calls verify only while
+the domain is unverified, which saves most of that limit.
+
+## Does `verified: true` mean the customer owns the domain?
+
+No, and this is easy to get wrong. It means no other Vercel account or team is
+using the domain. Vercel returns it for a new domain without asking for any
+proof.
+
+Usually that is harmless. If I connect a domain I don't own, nothing happens,
+because I can't change its DNS. The risk is a domain that **already** points at
+your app, such as one left behind by a customer who cancelled. Whoever claims it
+next controls what its visitors see.
+
+So run `checkDomain` once, right after `connectDomain`:
+
+- **`ready` is `false`.** Carry on. When it becomes `true`, someone with access
+  to the DNS made that change.
+- **`ready` is already `true`.** Ask for proof before you set the status to
+  `live`. Show the customer a TXT record named `_yourapp` with the `proof_token`
+  from your table, then look for it:
+
+```ts
+// lib/domain-proof.ts
+import { resolveTxt } from 'node:dns/promises'
+
+export async function hasProof(domain: string, token: string) {
+  const rows = await resolveTxt(`_yourapp.${domain}`).catch(() => [])
+  return rows.some(parts => parts.join('') === token)
+}
+```
+
+If your customers handle payments or personal data, ask everyone for this
+record. It is one more step for them, and you no longer have to guess.
+
+## How do you avoid two copies of the same site?
+
+The site now answers on `acme.yourapp.com` and `customacmesite.com`. Tell search
+engines which one is the main address with a canonical tag:
+
+```tsx
+// app/s/[tenant]/[[...path]]/page.tsx
+import type { Metadata } from 'next'
+import { getTenant } from '@/lib/tenants'
+
+type Props = { params: Promise<{ tenant: string; path?: string[] }> }
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const { tenant: key, path = [] } = await params
+  const tenant = await getTenant(decodeURIComponent(key))
+  if (!tenant) return {}
+
+  return {
+    title: tenant.name,
+    alternates: {
+      canonical: `https://${tenant.primaryHost}/${path.join('/')}`
+    }
+  }
+}
+```
+
+`getTenant` is your own lookup, and `primaryHost` is the custom domain once it
+is live, or the subdomain before that. On Next.js 16.5, both addresses returned
+the same canonical tag.
+
+You can also redirect the subdomain to the custom domain. Use a temporary
+redirect (307) for that. Browsers remember a permanent one, so if the customer
+later removes their domain, returning visitors would still be sent to it.
+
+## What else changes on a custom domain?
+
+- **Logins.** A cookie from `yourapp.com` is never sent to `customacmesite.com`,
+  so visitors have to sign in there separately.
+- **Sign-in redirects.** The new address must be on your auth provider's allow
+  list. On Supabase, a missing entry
+  [sends people to the wrong site](/cv/posts/supabase-auth-redirects-to-localhost/).
+- **Links in emails.** Build them from `primaryHost`, not from a fixed domain.
+- **Third-party keys.** Maps, captcha and similar services often accept only the
+  domains you list.
+
+## Why isn't the domain working?
+
+| What you see                           | Likely cause                                                                                   |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Works for some people, not for others  | An old `A` or `AAAA` record is still there. Vercel doesn't support IPv6, so remove any `AAAA`  |
+| The record looks right but isn't found | The full domain was typed as the name, which gives `www.customacmesite.com.customacmesite.com` |
+| DNS is right, no certificate           | A `CAA` record that doesn't allow Let's Encrypt, or a proxy in front of Vercel                 |
+| Too many redirects, with Cloudflare    | Cloudflare's SSL mode is set to Flexible                                                       |
+| Email stopped arriving                 | The customer changed nameservers and lost their `MX` records. Ask for single records instead   |
+
+The first check is always the same two commands:
+
+```bash
+dig A customacmesite.com +short
+dig CNAME www.customacmesite.com +short
+```
+
+Vercel's [troubleshooting page](https://vercel.com/docs/domains/troubleshooting)
+covers the rest, including the exact `CAA` values.
+
+## What should happen when a customer leaves?
+
+1. Call `disconnectDomain`. It removes the `www` redirect too.
+2. Delete the row from `tenant_domains`.
+3. Ask the customer to delete their DNS records.
+
+Step 3 matters most, and people forget it. While the records still point at
+Vercel, the domain is open to the takeover described above, and not only inside
+your app.
+
+## Quick checklist
+
+- The domain is saved as `pending` before you call Vercel
+- Only an admin of that tenant can add or remove a domain
+- DNS values come from the API, not from your help page
+- A domain that is already pointing at you needs proof before it goes live
+- Old pending claims are removed after a week
+- Both addresses have the same canonical tag
+- You tried the whole flow with a real spare domain
+- Your plan has room:
+  [Hobby allows 50 domains per project](https://vercel.com/docs/multi-tenant/limits)
